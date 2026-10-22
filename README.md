@@ -18,6 +18,8 @@ uv sync
 uv run pytest -q -m "not slow"     # quick tests (synthetic data)
 uv run ruff check .                # lint
 uv run python -m src.ingest --start 2026-10-13 --end 2026-10-19   # pipeline (Phase 1+)
+uv run python -m src.ingest --file aisdk-2026-10-19.zip            # manually downloaded .zip/.csv
+uv run python -m src.ingest --start 2026-10-13 --end 2026-10-19 --force   # reprocess existing days (a failed --force keeps the old Parquet and log row)
 ```
 
 ## Pipeline

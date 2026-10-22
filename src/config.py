@@ -12,7 +12,13 @@ LAT_MIN, LAT_MAX, LON_MIN, LON_MAX = 54.95, 55.75, 10.55, 11.35
 BBOX = (LAT_MIN, LAT_MAX, LON_MIN, LON_MAX)
 
 # --- Source ---
-DMA_URL = "http://web.ais.dk/aisdata/aisdk-{date}.zip"  # date: YYYY-MM-DD
+# date: YYYY-MM-DD. Old host web.ais.dk timed out on 2026-10-22; aisdata.ais.dk works.
+DMA_URL = "http://aisdata.ais.dk/aisdk-{date}.zip"
+DMA_FILENAME_REGEX = r"aisdk-(\d{4}-\d{2}-\d{2})"  # date part of the DMA file name
+DOWNLOAD_TIMEOUT_S = 60
+DOWNLOAD_BLOCK_BYTES = 1024 * 1024
+DOWNLOAD_PROGRESS_BYTES = 50 * 1024 * 1024
+DOWNLOAD_USER_AGENT = "Mozilla/5.0 (ais-seminar ingest)"
 DMA_TIMESTAMP_FORMAT = "%d/%m/%Y %H:%M:%S"
 DMA_CREDIT = (
     "Contains data from the Danish Maritime Authority, used in accordance with "
@@ -29,6 +35,7 @@ GRID_DIR = DATA_DIR / "grid"
 OUTPUTS_DIR = ROOT / "outputs"
 FIGURES_DIR = OUTPUTS_DIR / "figures"
 TABLES_DIR = OUTPUTS_DIR / "tables"
+INGEST_LOG = TABLES_DIR / "ingest_log.csv"
 
 # --- Filters and invalid values ---
 MOBILE_TYPE = "Class A"
@@ -38,6 +45,48 @@ INVALID_LAT = 91.0
 INVALID_LON = 181.0
 INVALID_HEADING = 511
 MMSI_DIGITS = 9
+MMSI_MIN = 10 ** (MMSI_DIGITS - 1)
+MMSI_MAX = 10**MMSI_DIGITS - 1
+
+# Standard column name -> normalized source names (lowercase, letters and digits only)
+COLUMN_ALIASES = {
+    "timestamp": ["timestamp", "basedatetime", "datetime", "time", "basedatetimeutc"],
+    "mmsi": ["mmsi"],
+    "lat": ["latitude", "lat"],
+    "lon": ["longitude", "lon", "long"],
+    "sog": ["sog", "speedoverground"],
+    "cog": ["cog", "courseoverground"],
+    "heading": ["heading", "trueheading"],
+    "nav_status": ["navigationalstatus", "status", "navstatus"],
+    "ship_type": ["shiptype", "vesseltype"],
+    "length": ["length"],
+    "width": ["width"],
+    "draught": ["draught", "draft"],
+    "name": ["name", "vesselname"],
+    "imo": ["imo"],
+    "mobile_type": ["typeofmobile", "transceiverclass", "transceiver"],
+}
+
+# --- Phase 1: ingest ---
+# Standard columns cast to DOUBLE / BIGINT; the rest stay VARCHAR (or timestamp)
+DOUBLE_COLS = ("lat", "lon", "sog", "cog", "heading", "length", "width", "draught")
+BIGINT_COLS = ("mmsi", "imo")
+REQUIRED_COLS = ("timestamp", "mmsi", "lat", "lon", "mobile_type")
+INGEST_LOG_FIELDS = (
+    "date",
+    "status",
+    "raw_rows",
+    "kept_rows",
+    "n_ships",
+    "bad_rows",
+    "physical_lines",
+    "seconds",
+)
+# Min share of raw rows with a parseable timestamp; below this the day is "suspect_empty"
+MIN_TIMESTAMP_PARSE_RATE = 0.5
+# Raw CSV read: latin-1 never fails on stray non-UTF-8 bytes in free-text fields
+CSV_ENCODING = "latin-1"
+MAX_LINE_SIZE_BYTES = 16 * 1024 * 1024  # DuckDB default 2 MB; avoid losing a day on one huge line
 
 # --- Projections ---
 EPSG_WGS84 = 4326
