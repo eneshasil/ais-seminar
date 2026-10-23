@@ -40,7 +40,7 @@ INGEST_LOG = TABLES_DIR / "ingest_log.csv"
 # --- Filters and invalid values ---
 MOBILE_TYPE = "Class A"
 SHIP_TYPES = ("Cargo", "Tanker", "Passenger")
-NULL_STRINGS = ("Undefined", "Unknown")
+NULL_STRINGS = ("Undefined", "Unknown", "Unknown value")
 INVALID_LAT = 91.0
 INVALID_LON = 181.0
 INVALID_HEADING = 511
@@ -100,6 +100,13 @@ TRACK_GAP_MIN = 30
 MIN_TRACK_POINTS = 10
 MIN_TRACK_LENGTH_M = 2000.0
 DP_TOLERANCE_M = 50.0
+VARCHAR_NULL_COLS = ("ship_type", "nav_status", "name")  # NULL_STRINGS / "" -> NULL here
+STATIC_FILL_COLS = ("ship_type", "length", "width", "draught", "name")  # per-MMSI mode fill
+MAX_REJECT_STREAK = 3  # speed filter: reset anchor after this many consecutive rejections
+KNOT_MS = 0.514444  # 1 knot in m/s
+TRAJ_POINTS = TRAJ_DIR / "points.parquet"
+TRAJ_SUMMARY = TRAJ_DIR / "summary.parquet"
+CLEANING_FUNNEL = TABLES_DIR / "cleaning_funnel.csv"
 
 # --- Phase 4: grid and routing ---
 CELL_SIZE_M = 500.0

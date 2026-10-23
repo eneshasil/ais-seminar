@@ -1,0 +1,10 @@
+step,rows,ships,tracks
+read,6851573,525,
+dedup,2706432,525,
+static_fill,2706432,525,
+ship_type,1370768,422,
+stationary,1034809,418,
+speed,1030694,418,
+tracks_split,1030694,418,789
+short_tracks,1030623,416,773
+dp,19880,416,773
