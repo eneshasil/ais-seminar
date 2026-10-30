@@ -1,7 +1,7 @@
-"""Phase 3: EDA figures (fig01-fig05) and summary table (tab01).
+"""Phase 3/5: EDA figures (fig01-fig05), summary table (tab01), final figures (fig06-fig09).
 
 Loaders (`load_*`, `*_sql`) read Parquet/CSV via DuckDB; plotters take DataFrames and `out_dir`
-so they can be tested on synthetic data. CLI: `uv run python -m src.figures --eda`.
+so they can be tested on synthetic data. CLI: `uv run python -m src.figures --eda | --final | --all`.
 Units: lon/lat in degrees, sog in knots, length_km in km, DP tolerance in meters.
 """
 
@@ -17,6 +17,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+from matplotlib.collections import PolyCollection  # noqa: E402
 from matplotlib.colors import LogNorm  # noqa: E402
 
 from src import config  # noqa: E402
@@ -74,7 +75,7 @@ def _map_axes(ax) -> None:
     ax.set_ylabel("Enlem (°)")
     ax.set_xlim(config.LON_MIN, config.LON_MAX)
     ax.set_ylim(config.LAT_MIN, config.LAT_MAX)
-    _set_true_aspect(ax, (config.LAT_MIN + config.LAT_MAX) / 2)
+    _set_true_aspect(ax, config.MEAN_LAT_BBOX)
 
 
 # ---------------------------------------------------------------- loaders
@@ -333,6 +334,236 @@ def fig_hourly(hourly: pd.DataFrame, out_dir: Path, days=None) -> list[Path]:
     return _save(fig, "fig05_hourly", out_dir)
 
 
+# ---------------------------------------------------------------- Phase 5 loaders
+def load_grid_df(path: Path | None = None) -> pd.DataFrame:
+    return pd.read_parquet(config.GRID_PATH if path is None else path)
+
+
+def load_routes(path: Path | None = None) -> pd.DataFrame:
+    """Example route rows only (is_example), ordered by pair_id, method, seq."""
+    df = pd.read_parquet(config.ROUTES_PATH if path is None else path, filters=[("is_example", "==", True)])
+    return df.sort_values(["pair_id", "method", "seq"]).reset_index(drop=True)
+
+
+def load_route_metrics(path: Path | None = None) -> pd.DataFrame:
+    return pd.read_csv(config.ROUTE_METRICS if path is None else path)
+
+
+def load_sensitivity(path: Path | None = None) -> pd.DataFrame:
+    return pd.read_csv(config.SENSITIVITY_TABLE if path is None else path)
+
+
+def _cell_polygons(water: pd.DataFrame) -> list[np.ndarray]:
+    """Approximate lon/lat rectangles of CELL_SIZE_M around each cell centre (degrees)."""
+    half = config.CELL_SIZE_M / 2
+    lat = water["lat_center"].to_numpy()
+    dlat = half / config.M_PER_DEG_LAT
+    dlon = half / (config.M_PER_DEG_LAT * np.cos(np.radians(lat)))
+    lon = water["lon_center"].to_numpy()
+    return [
+        np.array([[x - dx, y - dlat], [x + dx, y - dlat], [x + dx, y + dlat], [x - dx, y + dlat]])
+        for x, y, dx in zip(lon, lat, dlon, strict=True)
+    ]
+
+
+def quiver_cells(grid: pd.DataFrame, step: int | None = None) -> pd.DataFrame:
+    """Water cells that get an arrow: every `step`-th row and col, direction not NaN."""
+    step = config.QUIVER_STEP if step is None else step
+    sel = grid[grid["is_water"].astype(bool) & (grid["row"] % step == 0) & (grid["col"] % step == 0)]
+    return sel[sel["mean_dir_deg"].notna() & sel["dir_strength"].notna()]
+
+
+def fig_freq_grid(grid: pd.DataFrame, out_dir: Path) -> list[Path]:
+    """Traffic frequency of water cells with dominant-direction arrows (length ~ dir_strength)."""
+    _apply_style()
+    water = grid[grid["is_water"].astype(bool)]
+    fig, ax = plt.subplots(figsize=config.FIG_MAP_CBAR_SIZE_IN)
+    pc = PolyCollection(
+        _cell_polygons(water),
+        array=water["freq"].to_numpy(),
+        cmap=config.FREQ_CMAP,
+        edgecolors="face",
+        linewidths=0.2,
+        rasterized=True,  # keeps the SVG small
+    )
+    pc.set_clim(0, 1)
+    ax.add_collection(pc)
+    cb = fig.colorbar(pc, ax=ax, shrink=0.8)
+    cb.set_label("Göreli trafik frekansı (0–1)")
+    _map_axes(ax)
+    q = quiver_cells(grid)
+    if len(q):
+        theta = np.radians(q["mean_dir_deg"].to_numpy())  # compass bearing -> east/north components
+        strength = q["dir_strength"].to_numpy()
+        cell_frac = (
+            config.CELL_SIZE_M / (config.M_PER_DEG_LAT * math.cos(math.radians(config.MEAN_LAT_BBOX)))
+        ) / (config.LON_MAX - config.LON_MIN)
+        ax.quiver(
+            q["lon_center"],
+            q["lat_center"],
+            np.sin(theta) * strength,
+            np.cos(theta) * strength,
+            angles="uv",
+            scale_units="width",
+            scale=1.0 / (config.QUIVER_ARROW_SCALE_CELLS * cell_frac),
+            width=config.QUIVER_WIDTH,
+            color=config.QUIVER_COLOR,
+            pivot="mid",
+        )
+    ax.set_title("Trafik sık kullanılan koridorlarda yoğunlaşıyor ve baskın yönler belirgin.")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    _add_source_note(fig)
+    return _save(fig, "fig06_freq_grid", out_dir)
+
+
+def fig_routes_example(
+    routes: pd.DataFrame,
+    real_points: pd.DataFrame,
+    out_dir: Path,
+    grid: pd.DataFrame | None = None,
+) -> list[Path]:
+    """One panel per example pair: real track and the planned routes of each method."""
+    _apply_style()
+    if routes.empty:
+        raise ValueError("fig_routes_example: no example routes")
+    pair_ids = sorted(routes["pair_id"].unique())
+    polys = None
+    if grid is not None and len(grid):
+        polys = _cell_polygons(grid[grid["is_water"].astype(bool)])
+    # extents first: panel widths follow the true-aspect width/height ratio of each pair
+    panels = []
+    for pid in pair_ids:
+        rp = routes[routes["pair_id"] == pid]
+        real = real_points[real_points["traj_id"] == rp["traj_id"].iloc[0]].sort_values("timestamp")
+        if real.empty:
+            print(f"Uyari: {rp['traj_id'].iloc[0]} icin gercek yorunge yok (cift {pid}).", file=sys.stderr)
+        lon_all = np.concatenate([rp["lon"].to_numpy(), real["lon"].to_numpy()])
+        lat_all = np.concatenate([rp["lat"].to_numpy(), real["lat"].to_numpy()])
+        mx = (lon_all.max() - lon_all.min()) * config.ROUTE_ZOOM_MARGIN or config.ROUTE_MIN_MARGIN_DEG
+        my = (lat_all.max() - lat_all.min()) * config.ROUTE_ZOOM_MARGIN or config.ROUTE_MIN_MARGIN_DEG
+        xlim = (lon_all.min() - mx, lon_all.max() + mx)
+        ylim = (lat_all.min() - my, lat_all.max() + my)
+        ratio = (xlim[1] - xlim[0]) * math.cos(math.radians(lat_all.mean())) / (ylim[1] - ylim[0])
+        panels.append((pid, rp, real, xlim, ylim, float(lat_all.mean()), ratio))
+    n = len(panels)
+    lo, hi = config.ROUTE_PANEL_RATIO_CLIP
+    ratios = [min(max(p[6], lo), hi) for p in panels]
+    fig, axes = plt.subplots(
+        1, n, figsize=config.ROUTE_PANELS_SIZE_IN, squeeze=False, gridspec_kw={"width_ratios": ratios}
+    )
+    for ax, (pid, rp, real, xlim, ylim, lat_mean, _) in zip(axes[0], panels, strict=True):
+        if polys is not None:
+            ax.add_collection(
+                PolyCollection(polys, facecolors=config.ROUTE_WATER_COLOR, edgecolors="none", rasterized=True)
+            )
+        if len(real):
+            ax.plot(
+                real["lon"],
+                real["lat"],
+                color=config.REAL_TRACK_COLOR,
+                lw=config.ROUTE_LINEWIDTHS["real"],
+                ls="--",
+                zorder=3,
+            )
+        for method in config.METHODS:
+            r = rp[rp["method"] == method].sort_values("seq")
+            if r.empty:
+                continue
+            ax.plot(
+                r["lon"],
+                r["lat"],
+                color=config.METHOD_COLORS[method],
+                lw=config.ROUTE_LINEWIDTHS["route"],
+                zorder=4,
+            )
+        ax.set_xlim(*xlim)
+        ax.set_ylim(*ylim)
+        _set_true_aspect(ax, lat_mean)
+        ax.set_xlabel("Boylam (°)")
+        ax.set_title(f"Çift {int(pid) + 1}", fontsize=config.FIG_AXES_FONTSIZE)
+        ax.tick_params(axis="x", labelrotation=45)
+    axes[0][0].set_ylabel("Enlem (°)")
+    handles = [
+        plt.Line2D(
+            [],
+            [],
+            color=config.REAL_TRACK_COLOR,
+            lw=config.ROUTE_LINEWIDTHS["real"],
+            ls="--",
+            label="Gerçek yörünge",
+        )
+    ]
+    handles += [
+        plt.Line2D([], [], color=config.METHOD_COLORS[m], lw=2, label=lab)
+        for m, lab in ((k, config.METHOD_LABELS[k]) for k in config.METHODS)
+    ]
+    fig.legend(
+        handles=handles, loc="lower center", ncol=len(handles), frameon=False, bbox_to_anchor=(0.5, 0.03)
+    )
+    fig.suptitle(
+        "Üç örnek çiftte planlanan rotalar gerçek yörüngeyle karşılaştırıldı.",
+        fontsize=config.FIG_TITLE_FONTSIZE,
+    )
+    fig.tight_layout(rect=(0, 0.1, 1, 0.97))
+    _add_source_note(fig)
+    return _save(fig, "fig07_routes_example", out_dir)
+
+
+def fig_metrics(metrics: pd.DataFrame, out_dir: Path) -> list[Path]:
+    """Box plots of Frechet distance and path length per method (found routes only)."""
+    _apply_style()
+    found = metrics[metrics["found"].astype(bool)] if len(metrics) else metrics
+    methods = list(config.METHODS)
+    fig, axes = plt.subplots(1, 2, figsize=config.METRICS_FIG_SIZE_IN)
+    for ax, col, ylabel in zip(
+        axes, ("frechet_km", "path_km"), ("Fréchet mesafesi (km)", "Rota uzunluğu (km)"), strict=True
+    ):
+        data = [found.loc[found["method"] == m, col].dropna().to_numpy() for m in methods]
+        bp = ax.boxplot(data, patch_artist=True, widths=0.55, medianprops={"color": "black"})
+        for patch, m in zip(bp["boxes"], methods, strict=True):
+            patch.set_facecolor(config.METHOD_COLORS[m])
+        ax.set_xticks(range(1, len(methods) + 1))
+        ax.set_xticklabels(
+            [f"{config.METHOD_LABELS[m]}\n(n={len(d)})" for m, d in zip(methods, data, strict=True)]
+        )
+        ax.set_ylabel(ylabel)
+        ax.grid(axis="y", alpha=0.3)
+    fig.suptitle(
+        "Yöntemler gerçek yörüngeye uzaklık ve rota uzunluğu açısından karşılaştırıldı.",
+        fontsize=config.FIG_TITLE_FONTSIZE,
+    )
+    fig.tight_layout(rect=(0, 0.03, 1, 0.96))
+    _add_source_note(fig)
+    return _save(fig, "fig08_metrics", out_dir)
+
+
+def fig_sensitivity(sens: pd.DataFrame, out_dir: Path) -> list[Path]:
+    """Trade-off path length vs Frechet distance, points joined in alpha order."""
+    _apply_style()
+    s = sens.sort_values("alpha_freq")
+    fig, ax = plt.subplots(figsize=config.SENS_FIG_SIZE_IN)
+    series = [
+        ("path_km_mean", "frechet_km_mean", "Ortalama", 1.0),
+        ("path_km_median", "frechet_km_median", "Medyan", config.SENS_MEDIAN_ALPHA),
+    ]
+    colors = (config.FIG_ACCENT_COLOR, config.SENS_MEDIAN_COLOR)
+    for (xc, yc, label, alpha), color in zip(series, colors, strict=True):
+        ax.plot(s[xc], s[yc], "o-", color=color, alpha=alpha, label=label)
+    for a, x, y in zip(s["alpha_freq"], s["path_km_mean"], s["frechet_km_mean"], strict=True):
+        ax.annotate(
+            f"α={a:g}", (x, y), textcoords="offset points", xytext=(6, 6), fontsize=config.FIG_TICK_FONTSIZE
+        )
+    ax.set_xlabel("Ortalama rota uzunluğu (km)")
+    ax.set_ylabel("Fréchet mesafesi (km)")
+    ax.grid(alpha=0.3)
+    ax.legend(loc="best")
+    ax.set_title("Frekans ağırlığına göre rota uzunluğu ve gerçeğe uzaklık birlikte değişiyor.")
+    ax.title.set_wrap(True)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    _add_source_note(fig)
+    return _save(fig, "fig09_sensitivity", out_dir)
+
+
 def table_summary(sog_stats: pd.DataFrame, summary: pd.DataFrame) -> pd.DataFrame:
     """One row per ship_type: n_ships, n_tracks, mean_sog_kn, mean_track_length_km.
 
@@ -388,19 +619,67 @@ def run_eda(
     return paths + [table_path]
 
 
+def run_final(
+    out_dir: Path | None = None,
+    *,
+    grid_path: Path | None = None,
+    routes_path: Path | None = None,
+    metrics_path: Path | None = None,
+    sens_path: Path | None = None,
+    points_path: Path | None = None,
+) -> list[Path]:
+    """Build fig06-fig09. All paths default to config values (read at call time)."""
+    out_dir = config.FIGURES_DIR if out_dir is None else out_dir
+    points_path = config.TRAJ_POINTS if points_path is None else points_path
+    grid = load_grid_df(grid_path)
+    routes = load_routes(routes_path)
+    traj_ids = sorted(routes["traj_id"].unique())
+    real = load_points_for(points_path, traj_ids)
+    paths: list[Path] = []
+    paths += fig_freq_grid(grid, out_dir)
+    paths += fig_routes_example(routes, real, out_dir, grid)
+    paths += fig_metrics(load_route_metrics(metrics_path), out_dir)
+    paths += fig_sensitivity(load_sensitivity(sens_path), out_dir)
+    return paths
+
+
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="EDA sekilleri ve ozet tablo (Faz 3).")
+    ap = argparse.ArgumentParser(description="EDA ve final sekilleri (Faz 3, Faz 5).")
     ap.add_argument("--eda", action="store_true", help="fig01-fig05 ve tab01 uret")
+    ap.add_argument("--final", action="store_true", help="fig06-fig09 uret")
+    ap.add_argument("--all", action="store_true", help="--eda ve --final birlikte")
     ap.add_argument("--out-dir", type=Path, default=None, help="sekil klasoru (varsayilan: config)")
     ap.add_argument("--table", type=Path, default=None, help="tab01 yolu (varsayilan: config)")
     args = ap.parse_args(argv)
-    if not args.eda:
+    do_eda, do_final = args.eda or args.all, args.final or args.all
+    if not (do_eda or do_final):
         ap.print_help()
         return 1
-    if not config.TRAJ_POINTS.exists():
-        print(f"Hata: {config.TRAJ_POINTS} yok (once Faz 2).", file=sys.stderr)
+    required = []
+    if do_eda:
+        required.append((config.TRAJ_POINTS, "Faz 2"))
+    if do_final:
+        required += [
+            (config.TRAJ_POINTS, "Faz 2"),
+            (config.GRID_PATH, "Faz 4"),
+            (config.ROUTES_PATH, "Faz 4"),
+            (config.ROUTE_METRICS, "Faz 4"),
+            (config.SENSITIVITY_TABLE, "Faz 4"),
+        ]
+    for path, phase in required:
+        if not Path(path).exists():
+            print(f"Hata: {path} yok (once {phase}).", file=sys.stderr)
+            return 1
+    paths: list[Path] = []
+    try:
+        if do_eda:
+            paths += run_eda(args.out_dir, args.table)
+        if do_final:
+            paths += run_final(args.out_dir)
+    except ValueError as e:
+        print(f"Hata: {e}", file=sys.stderr)
         return 1
-    for p in run_eda(args.out_dir, args.table):
+    for p in paths:
         print(p)
     return 0
 

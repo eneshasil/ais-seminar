@@ -10,6 +10,7 @@ END_DATE = date(2026, 10, 19)
 # --- Region: Great Belt (lat_min, lat_max, lon_min, lon_max), degrees WGS84 ---
 LAT_MIN, LAT_MAX, LON_MIN, LON_MAX = 54.95, 55.75, 10.55, 11.35
 BBOX = (LAT_MIN, LAT_MAX, LON_MIN, LON_MAX)
+MEAN_LAT_BBOX = (LAT_MIN + LAT_MAX) / 2
 
 # --- Source ---
 # date: YYYY-MM-DD. Old host web.ais.dk timed out on 2026-10-22; aisdata.ais.dk works.
@@ -167,3 +168,24 @@ FUNNEL_LABELS = {
     "dp": "DP sadeleştirme",
 }
 FUNNEL_SKIP = ("read", "static_fill")  # read == bbox+Class A rows; static_fill == dedup rows
+
+# --- Phase 5: final figures (fig06-fig09) ---
+METHOD_LABELS = {"astar": "A*", "astar_freq": "A* + frekans", "astar_freq_dir": "A* + frekans + yön"}
+METHOD_COLORS = {"astar": "#E69F00", "astar_freq": "#56B4E9", "astar_freq_dir": "#CC79A7"}  # Okabe-Ito
+REAL_TRACK_COLOR = "#222222"
+FREQ_CMAP = "magma_r"
+QUIVER_STEP = 3  # arrow on every N-th water cell (row and col)
+QUIVER_COLOR = "#0072B2"
+QUIVER_ARROW_SCALE_CELLS = 3.0  # arrow length at dir_strength=1, in grid cells (<= QUIVER_STEP: no overlap)
+QUIVER_WIDTH = 0.003  # shaft width, fraction of axes width
+ROUTE_ZOOM_MARGIN = 0.1  # fraction of pair extent added on each side
+ROUTE_MIN_MARGIN_DEG = 0.01  # margin (deg) when a pair extent is zero
+ROUTE_PANEL_RATIO_CLIP = (0.15, 3.0)  # clamp of panel width/height ratio
+ROUTE_WATER_COLOR = "#DCE9F2"
+ROUTE_LINEWIDTHS = {"real": 1.8, "route": 1.6}
+ROUTE_PANELS_SIZE_IN = (11.0, 7.5)
+METRICS_FIG_SIZE_IN = (10.0, 5.5)
+SENS_FIG_SIZE_IN = (7.5, 5.5)
+SENS_MEDIAN_ALPHA = 0.45
+SENS_MEDIAN_COLOR = "#D55E00"
+M_PER_DEG_LAT = 111_320.0  # approx. meters per degree (cell polygons in lon/lat)
