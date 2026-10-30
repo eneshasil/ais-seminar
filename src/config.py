@@ -119,3 +119,36 @@ METHODS = {
 }
 SENSITIVITY_ALPHA_FREQ = (0.0, 0.5, 1.0, 2.0, 4.0)
 N_ROUTE_PAIRS = 30
+
+# --- Phase 3: figures ---
+FIG_DPI = 300
+FIG_SOURCE_NOTE = "Data: Danish Maritime Authority"
+FIG_AXES_FONTSIZE = 11
+FIG_TITLE_FONTSIZE = 13
+FIG_NOTE_FONTSIZE = 8
+FIG_TICK_FONTSIZE = 10
+SHIP_TYPE_COLORS = {"Cargo": "#0072B2", "Tanker": "#D55E00", "Passenger": "#009E73"}  # Okabe-Ito
+FIG_NEUTRAL_COLOR = "#555555"
+FIG_ACCENT_COLOR = "#0072B2"
+N_SAMPLE_TRACKS = 50
+FIG_RANDOM_SEED = 42
+DENSITY_BIN_DEG = 0.005
+DENSITY_CMAP = "viridis"
+DP_EXAMPLE_TRAJ_ID = None  # None = auto-pick (see figures.pick_dp_track)
+DP_EXAMPLE_MIN_LENGTH_KM = 20.0
+DP_ZOOM_MARGIN = 0.05  # fraction of track extent added on each side
+TAB01_SUMMARY = TABLES_DIR / "tab01_summary.csv"
+FIGURES_DECIMALS = 2
+INGEST_OK_STATUS = "ok"
+FIG_MAP_SIZE_IN = (6.0, 8.5)  # width, height (inches) of a bbox map at true aspect
+FIG_MAP_CBAR_SIZE_IN = (7.5, 8.5)  # same, with a colorbar
+FUNNEL_LABELS = {
+    "dedup": "Tekrarlar silindi",
+    "ship_type": "Cargo/Tanker/Passenger",
+    "stationary": "Duran gemiler elendi",
+    "speed": "Hız filtresi",
+    "tracks_split": "Yörüngelere bölündü",
+    "short_tracks": "Kısa yörüngeler elendi",
+    "dp": "DP sadeleştirme",
+}
+FUNNEL_SKIP = ("read", "static_fill")  # read == bbox+Class A rows; static_fill == dedup rows

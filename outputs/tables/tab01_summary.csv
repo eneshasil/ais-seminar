@@ -1,0 +1,4 @@
+ship_type,n_ships,n_tracks,mean_sog_kn,mean_track_length_km
+Cargo,267,368,10.68,73.61
+Passenger,20,248,11.82,31.41
+Tanker,129,157,11.73,79.9

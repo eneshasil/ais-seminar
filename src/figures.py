@@ -1,0 +1,409 @@
+"""Phase 3: EDA figures (fig01-fig05) and summary table (tab01).
+
+Loaders (`load_*`, `*_sql`) read Parquet/CSV via DuckDB; plotters take DataFrames and `out_dir`
+so they can be tested on synthetic data. CLI: `uv run python -m src.figures --eda`.
+Units: lon/lat in degrees, sog in knots, length_km in km, DP tolerance in meters.
+"""
+
+import argparse
+import math
+import sys
+from pathlib import Path
+
+import duckdb
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+from matplotlib.colors import LogNorm  # noqa: E402
+
+from src import config  # noqa: E402
+
+
+# ---------------------------------------------------------------- helpers
+def _apply_style() -> None:
+    plt.rcParams.update(
+        {
+            "figure.facecolor": "white",
+            "axes.facecolor": "white",
+            "savefig.facecolor": "white",
+            "axes.labelsize": config.FIG_AXES_FONTSIZE,
+            "axes.titlesize": config.FIG_TITLE_FONTSIZE,
+            "xtick.labelsize": config.FIG_TICK_FONTSIZE,
+            "ytick.labelsize": config.FIG_TICK_FONTSIZE,
+            "legend.fontsize": config.FIG_TICK_FONTSIZE,
+            "font.size": config.FIG_AXES_FONTSIZE,
+        }
+    )
+
+
+def _save(fig, name: str, out_dir: Path) -> list[Path]:
+    """Save fig as PNG (FIG_DPI) and SVG into out_dir; close fig; return the paths."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for ext in ("png", "svg"):
+        p = out_dir / f"{name}.{ext}"
+        fig.savefig(p, dpi=config.FIG_DPI, bbox_inches="tight")
+        paths.append(p)
+    plt.close(fig)
+    return paths
+
+
+def _add_source_note(fig) -> None:
+    fig.text(
+        0.99,
+        0.005,
+        config.FIG_SOURCE_NOTE,
+        ha="right",
+        va="top",
+        fontsize=config.FIG_NOTE_FONTSIZE,
+        color=config.FIG_NEUTRAL_COLOR,
+    )
+
+
+def _set_true_aspect(ax, lat_mean: float) -> None:
+    ax.set_aspect(1.0 / math.cos(math.radians(lat_mean)))
+
+
+def _map_axes(ax) -> None:
+    """lon/lat axes with config bbox limits and true aspect."""
+    ax.set_xlabel("Boylam (°)")
+    ax.set_ylabel("Enlem (°)")
+    ax.set_xlim(config.LON_MIN, config.LON_MAX)
+    ax.set_ylim(config.LAT_MIN, config.LAT_MAX)
+    _set_true_aspect(ax, (config.LAT_MIN + config.LAT_MAX) / 2)
+
+
+# ---------------------------------------------------------------- loaders
+def load_ingest_log(path: Path | None = None) -> pd.DataFrame:
+    return pd.read_csv(config.INGEST_LOG if path is None else path)
+
+
+def load_funnel(path: Path | None = None) -> pd.DataFrame:
+    return pd.read_csv(config.CLEANING_FUNNEL if path is None else path)
+
+
+def load_summary(path: Path | None = None) -> pd.DataFrame:
+    path = config.TRAJ_SUMMARY if path is None else path
+    with duckdb.connect() as con:
+        return con.execute(
+            "SELECT traj_id, mmsi, ship_type, n_points_raw, n_points_dp, length_km FROM read_parquet(?)",
+            [str(path)],
+        ).df()
+
+
+def density_sql(points_path: Path, bin_deg: float | None = None) -> pd.DataFrame:
+    """Point counts per lon/lat bin. Returns columns lon_bin, lat_bin (bin lower edge, deg), n."""
+    bin_deg = config.DENSITY_BIN_DEG if bin_deg is None else bin_deg
+    with duckdb.connect() as con:
+        df = con.execute(
+            "SELECT floor(lon / $b)::BIGINT AS ix, floor(lat / $b)::BIGINT AS iy, count(*) AS n "
+            "FROM read_parquet($p) GROUP BY ix, iy",
+            {"b": bin_deg, "p": str(points_path)},
+        ).df()
+    df["lon_bin"] = df["ix"] * bin_deg
+    df["lat_bin"] = df["iy"] * bin_deg
+    return df[["lon_bin", "lat_bin", "n"]]
+
+
+def hourly_sql(points_path: Path) -> pd.DataFrame:
+    """Distinct MMSI per (UTC date, hour). Columns: date, hour, n_ships.
+
+    Only (date, hour) cells with at least one point appear; `fig_hourly` fills the rest with 0.
+    """
+    with duckdb.connect() as con:
+        return con.execute(
+            "SELECT CAST(timestamp AS DATE) AS date, hour(timestamp) AS hour, "
+            "count(DISTINCT mmsi) AS n_ships FROM read_parquet(?) GROUP BY 1, 2 ORDER BY 1, 2",
+            [str(points_path)],
+        ).df()
+
+
+def sog_stats_sql(points_path: Path) -> pd.DataFrame:
+    """Mean SOG (knots, NULL skipped) per ship_type. Columns: ship_type, mean_sog_kn."""
+    with duckdb.connect() as con:
+        return con.execute(
+            "SELECT ship_type, avg(sog) AS mean_sog_kn FROM read_parquet(?) GROUP BY ship_type",
+            [str(points_path)],
+        ).df()
+
+
+def sample_traj_ids(summary: pd.DataFrame, n: int = config.N_SAMPLE_TRACKS) -> list[str]:
+    """Deterministic sample (FIG_RANDOM_SEED) of n traj_ids (all if fewer)."""
+    ids = sorted(summary["traj_id"])
+    rng = np.random.default_rng(config.FIG_RANDOM_SEED)
+    k = min(n, len(ids))
+    return [ids[i] for i in sorted(rng.choice(len(ids), size=k, replace=False))]
+
+
+def load_points_for(points_path: Path, traj_ids: list[str]) -> pd.DataFrame:
+    """Raw points of the given trajectories only, ordered by traj_id and timestamp."""
+    with duckdb.connect() as con:
+        con.register("ids", pd.DataFrame({"traj_id": list(traj_ids)}, dtype="object"))
+        return con.execute(
+            "SELECT p.traj_id, p.timestamp, p.lat, p.lon, p.ship_type, p.is_kept_by_dp "
+            "FROM read_parquet(?) p JOIN ids USING (traj_id) ORDER BY p.traj_id, p.timestamp",
+            [str(points_path)],
+        ).df()
+
+
+def pick_dp_track(summary: pd.DataFrame) -> str:
+    """DP_EXAMPLE_TRAJ_ID if set (must exist in summary), else the track with the highest
+    n_points_dp / length_km among tracks with length_km >= DP_EXAMPLE_MIN_LENGTH_KM."""
+    if summary.empty:
+        raise ValueError("pick_dp_track: summary is empty")
+    if config.DP_EXAMPLE_TRAJ_ID is not None:
+        if config.DP_EXAMPLE_TRAJ_ID not in set(summary["traj_id"]):
+            raise ValueError(f"DP_EXAMPLE_TRAJ_ID={config.DP_EXAMPLE_TRAJ_ID!r} is not in the summary")
+        return config.DP_EXAMPLE_TRAJ_ID
+    cand = summary[summary["length_km"] >= config.DP_EXAMPLE_MIN_LENGTH_KM]
+    if cand.empty:
+        cand = summary
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = (cand["n_points_dp"] / cand["length_km"]).replace([np.inf, -np.inf], np.nan)
+    ratio = ratio.fillna(-np.inf)
+    return str(cand.loc[ratio.idxmax(), "traj_id"])
+
+
+# ---------------------------------------------------------------- figures
+def fig_funnel(ingest_log: pd.DataFrame, funnel: pd.DataFrame, out_dir: Path) -> list[Path]:
+    _apply_style()
+    log = ingest_log
+    if "status" in log.columns:
+        log = log[log["status"] == config.INGEST_OK_STATUS]
+    labels = [f"Ham satırlar ({len(log)} gün)", "Bölge + Class A"]
+    values = [int(log["raw_rows"].sum()), int(log["kept_rows"].sum())]
+    steps = funnel[~funnel["step"].isin(config.FUNNEL_SKIP)] if len(funnel) else funnel
+    step_labels = []
+    for _, r in steps.iterrows():
+        step_labels.append((config.FUNNEL_LABELS.get(r["step"], r["step"]), int(r["rows"])))
+    if len(funnel) and funnel["tracks"].notna().any() and step_labels:
+        n_tracks = int(funnel["tracks"].dropna().iloc[-1])
+        step_labels[-1] = (f"{step_labels[-1][0]}\n({n_tracks:,} yörünge)", step_labels[-1][1])
+    for lab, v in step_labels:
+        labels.append(lab)
+        values.append(v)
+    keep = [i for i, v in enumerate(values) if v > 0]  # log axis cannot show 0-row steps
+    if not keep:
+        raise ValueError("fig_funnel: no positive row counts to plot")
+    labels = [labels[i] for i in keep]
+    values = [values[i] for i in keep]
+    title_tracks = ""
+    if len(funnel) and funnel["tracks"].notna().any():
+        title_tracks = f"{int(funnel['tracks'].dropna().iloc[-1]):,} yörüngeye "
+    fig, ax = plt.subplots(figsize=(10, 5.5))
+    y = np.arange(len(values))
+    ax.barh(y, values, color=config.FIG_ACCENT_COLOR)
+    ax.set_xscale("log")
+    ax.set_yticks(y)
+    ax.set_yticklabels(labels)
+    ax.invert_yaxis()
+    ax.set_xlim(min(values) / 3, max(values) * 8)
+    for yi, v in zip(y, values, strict=True):
+        ax.text(v * 1.15, yi, f"{v:,}", va="center", fontsize=config.FIG_TICK_FONTSIZE)
+    ax.set_xlabel("Satır sayısı (log ölçek)")
+    ax.set_title(f"Ham AIS kayıtları temizleme adımlarıyla {title_tracks}indirildi.")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    _add_source_note(fig)
+    return _save(fig, "fig01_funnel", out_dir)
+
+
+def fig_density(binned: pd.DataFrame, out_dir: Path, bin_deg: float | None = None) -> list[Path]:
+    """Log-scale density map; `bin_deg` must match the one used in `density_sql`."""
+    _apply_style()
+    b = config.DENSITY_BIN_DEG if bin_deg is None else bin_deg
+    lon0 = np.arange(config.LON_MIN, config.LON_MAX + b, b)
+    lat0 = np.arange(config.LAT_MIN, config.LAT_MAX + b, b)
+    grid = np.full((len(lat0) - 1, len(lon0) - 1), np.nan)
+    ix = np.floor((binned["lon_bin"].to_numpy() - config.LON_MIN) / b + 1e-6).astype(int)
+    iy = np.floor((binned["lat_bin"].to_numpy() - config.LAT_MIN) / b + 1e-6).astype(int)
+    ok = (ix >= 0) & (ix < grid.shape[1]) & (iy >= 0) & (iy < grid.shape[0])
+    grid[iy[ok], ix[ok]] = binned["n"].to_numpy()[ok]
+    fig, ax = plt.subplots(figsize=config.FIG_MAP_CBAR_SIZE_IN)
+    vmax = np.nanmax(grid) if np.isfinite(grid).any() else 1
+    mesh = ax.pcolormesh(
+        lon0,
+        lat0,
+        grid,
+        norm=LogNorm(vmin=1, vmax=max(vmax, 2)),
+        cmap=config.DENSITY_CMAP,
+        rasterized=True,  # keeps the SVG small; axes and text stay vector
+    )
+    cb = fig.colorbar(mesh, ax=ax, shrink=0.8)
+    cb.set_label("AIS konum sayısı (log)")
+    _map_axes(ax)
+    ax.set_title("Trafik yoğunluğu ana seyir koridorlarında toplanıyor.")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    _add_source_note(fig)
+    return _save(fig, "fig02_density", out_dir)
+
+
+def fig_tracks(points: pd.DataFrame, out_dir: Path) -> list[Path]:
+    _apply_style()
+    fig, ax = plt.subplots(figsize=config.FIG_MAP_SIZE_IN)
+    for _, g in points.groupby("traj_id"):
+        ax.plot(
+            g["lon"],
+            g["lat"],
+            color=config.SHIP_TYPE_COLORS.get(g["ship_type"].iloc[0], config.FIG_NEUTRAL_COLOR),
+            lw=1.0,
+            alpha=0.8,
+        )
+    present = set(points["ship_type"])
+    handles = [
+        plt.Line2D([], [], color=c, lw=2, label=t) for t, c in config.SHIP_TYPE_COLORS.items() if t in present
+    ]
+    if handles:
+        ax.legend(handles=handles, title="Gemi tipi", loc="upper right", bbox_to_anchor=(1.0, 0.88))
+    _map_axes(ax)
+    n = points["traj_id"].nunique()
+    ax.set_title(f"Rastgele {n} yörünge gemi tipine göre renklendirildi.")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    _add_source_note(fig)
+    return _save(fig, "fig03_tracks", out_dir)
+
+
+def fig_dp(track: pd.DataFrame, out_dir: Path) -> list[Path]:
+    """Raw vs DP-simplified single track. Axes are zoomed to the track extent (not the config
+    bbox) because this is a close-up; aspect is still true (1/cos(mean lat))."""
+    if track.empty:
+        raise ValueError("fig_dp: track has no points")
+    _apply_style()
+    track = track.sort_values("timestamp")
+    kept = track[track["is_kept_by_dp"].fillna(False).astype(bool)]
+    lon, lat = track["lon"], track["lat"]
+    mx = (lon.max() - lon.min()) * config.DP_ZOOM_MARGIN or config.DENSITY_BIN_DEG
+    my = (lat.max() - lat.min()) * config.DP_ZOOM_MARGIN or config.DENSITY_BIN_DEG
+    fig, axes = plt.subplots(1, 2, figsize=(8, 9), sharex=True, sharey=True)
+    panels = [
+        (track, f"Ham: {len(track):,} nokta"),
+        (kept, f"DP sonrası ({config.DP_TOLERANCE_M:g} m): {len(kept):,} nokta"),
+    ]
+    for ax, (df, title) in zip(axes, panels, strict=True):
+        ax.plot(df["lon"], df["lat"], "-", color=config.FIG_NEUTRAL_COLOR, lw=0.8)
+        ax.plot(df["lon"], df["lat"], "o", color=config.SHIP_TYPE_COLORS["Tanker"], ms=2.5)
+        ax.set_title(title)
+        ax.set_xlabel("Boylam (°)")
+        ax.set_xlim(lon.min() - mx, lon.max() + mx)
+        ax.set_ylim(lat.min() - my, lat.max() + my)
+        _set_true_aspect(ax, float(lat.mean()))
+    axes[0].set_ylabel("Enlem (°)")
+    fig.suptitle(
+        "DP sadeleştirmesi yörünge biçimini koruyup nokta sayısını azaltıyor.",
+        fontsize=config.FIG_TITLE_FONTSIZE,
+    )
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    _add_source_note(fig)
+    return _save(fig, "fig04_dp", out_dir)
+
+
+def hourly_grid(hourly: pd.DataFrame, days) -> pd.DataFrame:
+    """Full (day x hour 0-23) matrix of distinct-ship counts; absent cells are 0."""
+    idx = pd.DatetimeIndex(pd.to_datetime(list(days))).normalize()
+    if hourly.empty:
+        return pd.DataFrame(0.0, index=idx, columns=range(24))
+    h = hourly.assign(date=pd.to_datetime(hourly["date"]).dt.normalize())
+    pv = h.pivot_table(index="date", columns="hour", values="n_ships", aggfunc="max")
+    return pv.reindex(index=idx, columns=range(24)).fillna(0)
+
+
+def fig_hourly(hourly: pd.DataFrame, out_dir: Path, days=None) -> list[Path]:
+    """Mean line and min-max band of active ships per UTC hour over `days` (default: the
+    configured date range). Hours with no ship on a day count as 0."""
+    _apply_style()
+    if days is None:
+        days = pd.date_range(config.START_DATE, config.END_DATE)
+    pv = hourly_grid(hourly, days)
+    g = pd.DataFrame({"mean": pv.mean(), "min": pv.min(), "max": pv.max()})
+    fig, ax = plt.subplots(figsize=(9, 5))
+    ax.fill_between(g.index, g["min"], g["max"], color=config.FIG_ACCENT_COLOR, alpha=0.2, label="Min–maks")
+    ax.plot(g.index, g["mean"], "o-", color=config.FIG_ACCENT_COLOR, label="Gün ortalaması")
+    ax.set_xticks(range(24))
+    ax.set_xlim(-0.5, 23.5)
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel("Saat (UTC)")
+    ax.set_ylabel("Aktif gemi sayısı")
+    ax.legend(loc="lower right")
+    ax.set_title("Aktif gemi sayısı gün içinde saatlere göre dalgalanıyor.")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    _add_source_note(fig)
+    return _save(fig, "fig05_hourly", out_dir)
+
+
+def table_summary(sog_stats: pd.DataFrame, summary: pd.DataFrame) -> pd.DataFrame:
+    """One row per ship_type: n_ships, n_tracks, mean_sog_kn, mean_track_length_km.
+
+    A ship_type without SOG stats gets NaN mean_sog_kn.
+    """
+    g = summary.groupby("ship_type").agg(
+        n_ships=("mmsi", "nunique"),
+        n_tracks=("traj_id", "nunique"),
+        mean_track_length_km=("length_km", "mean"),
+    )
+    sog = (
+        sog_stats.set_index("ship_type")["mean_sog_kn"]
+        if len(sog_stats)
+        else pd.Series(dtype=float, name="mean_sog_kn")
+    )
+    out = g.join(sog.rename("mean_sog_kn")).reset_index()
+    out = out[["ship_type", "n_ships", "n_tracks", "mean_sog_kn", "mean_track_length_km"]]
+    return out.round(
+        {
+            "mean_sog_kn": config.FIGURES_DECIMALS,
+            "mean_track_length_km": config.FIGURES_DECIMALS,
+        }
+    )
+
+
+# ---------------------------------------------------------------- CLI
+def run_eda(
+    out_dir: Path | None = None,
+    table_path: Path | None = None,
+    *,
+    points_path: Path | None = None,
+    summary_path: Path | None = None,
+    ingest_log_path: Path | None = None,
+    funnel_path: Path | None = None,
+    days=None,
+) -> list[Path]:
+    """Build fig01-fig05 and tab01. All paths default to config values (read at call time)."""
+    out_dir = config.FIGURES_DIR if out_dir is None else out_dir
+    table_path = config.TAB01_SUMMARY if table_path is None else table_path
+    points_path = config.TRAJ_POINTS if points_path is None else points_path
+    paths: list[Path] = []
+    summary = load_summary(summary_path)
+    paths += fig_funnel(load_ingest_log(ingest_log_path), load_funnel(funnel_path), out_dir)
+    paths += fig_density(density_sql(points_path), out_dir)
+    paths += fig_tracks(load_points_for(points_path, sample_traj_ids(summary)), out_dir)
+    paths += fig_dp(load_points_for(points_path, [pick_dp_track(summary)]), out_dir)
+    paths += fig_hourly(hourly_sql(points_path), out_dir, days)
+    tab = table_summary(sog_stats_sql(points_path), summary)
+    table_path = Path(table_path)
+    table_path.parent.mkdir(parents=True, exist_ok=True)
+    tab.to_csv(table_path, index=False)
+    print(tab.to_string(index=False))
+    return paths + [table_path]
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="EDA sekilleri ve ozet tablo (Faz 3).")
+    ap.add_argument("--eda", action="store_true", help="fig01-fig05 ve tab01 uret")
+    ap.add_argument("--out-dir", type=Path, default=None, help="sekil klasoru (varsayilan: config)")
+    ap.add_argument("--table", type=Path, default=None, help="tab01 yolu (varsayilan: config)")
+    args = ap.parse_args(argv)
+    if not args.eda:
+        ap.print_help()
+        return 1
+    if not config.TRAJ_POINTS.exists():
+        print(f"Hata: {config.TRAJ_POINTS} yok (once Faz 2).", file=sys.stderr)
+        return 1
+    for p in run_eda(args.out_dir, args.table):
+        print(p)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
