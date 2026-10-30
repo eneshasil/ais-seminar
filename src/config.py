@@ -111,6 +111,11 @@ CLEANING_FUNNEL = TABLES_DIR / "cleaning_funnel.csv"
 # --- Phase 4: grid and routing ---
 CELL_SIZE_M = 500.0
 MIN_WATER_COUNT = 2
+GRID_PATH = GRID_DIR / "grid.parquet"
+GRID_DENSIFY_STEP_M = 125.0  # CELL_SIZE_M / 4
+GRID_BOUNDARY_SAMPLES = 100  # points per bbox edge when projecting
+# segments longer than this (m) are not densified (reporting gap: vessel path unknown)
+GRID_MAX_GAP_M = 5000.0
 # method name -> (alpha_freq, alpha_dir)
 METHODS = {
     "astar": (0.0, 0.0),
@@ -119,6 +124,16 @@ METHODS = {
 }
 SENSITIVITY_ALPHA_FREQ = (0.0, 0.5, 1.0, 2.0, 4.0)
 N_ROUTE_PAIRS = 30
+ROUTES_PATH = GRID_DIR / "routes.parquet"
+ROUTE_METRICS = TABLES_DIR / "route_metrics.csv"
+ROUTE_METRICS_SUMMARY = TABLES_DIR / "route_metrics_summary.csv"
+SENSITIVITY_TABLE = TABLES_DIR / "sensitivity.csv"
+SENSITIVITY_ALPHA_DIR = 0.0  # isolates the frequency effect
+ROUTE_PAIR_EDGE_DEG = 0.03  # start/end must lie this close (deg) to the bbox edge
+ROUTE_PAIR_MIN_CHORD_M = 30000.0
+ROUTE_PAIR_SEED = 42
+FRECHET_RESAMPLE_M = 250.0
+N_EXAMPLE_ROUTES = 3
 
 # --- Phase 3: figures ---
 FIG_DPI = 300
