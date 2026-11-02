@@ -5,3 +5,5 @@ outputs/figures/*.png
 .pytest_cache/
 .ruff_cache/
 .DS_Store
+presentation/data.json
+presentation/shots/

@@ -112,6 +112,21 @@ Figures in `outputs/figures/` (PNGs are gitignored; SVGs are committed):
 Tables in `outputs/tables/`: `ingest_log`, `cleaning_funnel`, `tab01_summary`, `route_metrics`,
 `route_metrics_summary`, `sensitivity` (all `.csv`).
 
+## Presentation
+
+`outputs/presentation.html` is a single offline file (Turkish, scroll-driven, live A* in the browser).
+Rebuild after the pipeline has run:
+
+```
+PYTHONPATH=. uv run python presentation/export_data.py presentation/data.json  # read-only export
+node presentation/verify.js "$PWD/presentation"   # JS A*/Fréchet/DP vs Python: expect same 90/90, dp mismatch 0
+python3 presentation/build.py                     # inlines CSS/JS/data/fig SVGs -> outputs/presentation.html
+```
+
+Sources: `deck.html` (template), `deck.css`, `deck.js` (scenes), `core.js` (A*, Fréchet, DP mirrored
+from `src/`). `shoot.js` takes headless-Chrome screenshots. `data.json` is generated and gitignored.
+Keys: ↓/↑, Space, PageDown/PageUp step through stops; F toggles fullscreen.
+
 ## Headline results
 
 Data funnel: 117.6M raw rows (7 days) -> 6.85M inside the bbox (Class A) -> 773 tracks from 416 ships
@@ -150,9 +165,11 @@ ais-seminar/
 │   └── figures.py           # fig01-fig09, tab01
 ├── tests/                   # conftest.py (synthetic AIS fixtures), test_*.py
 ├── data/                    # gitignored: raw/, clean/, trajectories/, grid/
+├── presentation/            # HTML deck sources + build scripts
 └── outputs/
     ├── figures/
-    └── tables/
+    ├── tables/
+    └── presentation.html
 ```
 
 ## Data license
