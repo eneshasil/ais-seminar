@@ -7,3 +7,5 @@ outputs/figures/*.png
 .DS_Store
 presentation/data.json
 presentation/shots/
+outputs/slides.pdf
+outputs/*.mp4

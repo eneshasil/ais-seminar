@@ -50,6 +50,7 @@ uv run python -m src.route --holdout --skip-sensitivity                   # same
 uv run python -m src.route --holdout --out-grid g.parquet --out-by-group b.csv --out-all a.csv  # hold-out output paths
 uv run python -m src.figures --eda                                        # fig01-fig05 + tab01 only
 uv run python -m src.figures --final                                      # fig06-fig09 only
+uv run python -m src.figures --holdout-fig                                # fig10 (hold-out groups) only; not part of --all
 uv run python -m src.figures --all --out-dir some/dir                     # write figures elsewhere
 ```
 
@@ -133,7 +134,40 @@ Hold-out tables (written by `src.route --holdout`):
 
 ## Presentation
 
-`outputs/presentation.html` is a single offline file (Turkish, scroll-driven, live A* in the browser).
+### Slide deck (reveal.js, Turkish, offline): `outputs/slides.html`
+
+```
+PYTHONPATH=. uv run python presentation/export_data.py presentation/data.json  # read-only export
+python3 presentation/build_slides.py                                           # -> outputs/slides.html (needs Node for the KaTeX pre-render)
+```
+
+Open `outputs/slides.html` in a browser (works offline; no server needed). Keys: Left/Right, Space (next),
+S (speaker notes), F (fullscreen), Esc (overview). Slide 12 (A* animation, `#/anim-astar`): Right/Space/N/PageDown step it
+(20 steps; once it has finished they fall through to the next slide), P play/pause, R reset (on other slides P is
+reveal's "previous"). Slide 14 (`#/anim-routes`): Right shows the next route.
+
+Vendored in `presentation/vendor/` (both MIT): reveal.js 5.2.1 and KaTeX 0.16.22. Formulas are
+pre-rendered at build time, so the deck needs no JS math at runtime.
+
+Export (Node >= 22, Chrome, ffmpeg; no npm packages; raw CDP on an ephemeral port):
+
+```
+node presentation/record.js pdf [in.html] [out.pdf]   # -> outputs/slides.pdf (1920x1080 pages, animations in final state)
+node presentation/record.js mp4 [in.html] [out.mp4]   # -> outputs/slides_anim.mp4 (animations 1 and 2, 25 fps)
+```
+
+`record.js` drives the deck closed-loop (waits for Reveal/fonts, steps animation 1 with Right presses until its counter reaches the total,
+then steps the fragments) and fails with a clear error on timeout. Env overrides: `CHROME_BIN=/path/to/chrome`,
+`FFMPEG_BIN=/path/to/ffmpeg`. Both outputs are regenerable and gitignored. Manual fallback if `record.js` fails:
+1. Open `outputs/slides.html` in a browser, set the window or display to 1920x1080, press F.
+2. Start QuickTime Player > File > New Screen Recording, select the screen portion.
+3. On slide 12 press P (play), wait ~6 s, then go to slide 14 and press Right three times (about 2 s apart).
+4. Stop the recording and trim it in QuickTime (Edit > Trim).
+5. For the PDF, open `outputs/slides.html?print-pdf` in Chrome and print to PDF (margins none, background graphics on).
+
+### Old scroll deck: `outputs/presentation.html`
+
+`outputs/presentation.html` is still available: a single offline file (Turkish, scroll-driven, live A* in the browser).
 Rebuild after the pipeline has run:
 
 ```

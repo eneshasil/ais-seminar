@@ -17,29 +17,36 @@ from src import config, figures, route
 out_path = sys.argv[1]
 
 # --- grid ---
-g = pd.read_parquet(config.GRID_PATH).sort_values(["row", "col"])
-n_rows = int(g["row"].max()) + 1
-n_cols = int(g["col"].max()) + 1
-x0 = float(g["x_center"].min() - config.CELL_SIZE_M / 2)
-y0 = float(g["y_center"].min() - config.CELL_SIZE_M / 2)
-w = g[g["is_water"]]
-grid = {
-    "x0": x0,
-    "y0": y0,
-    "nRows": n_rows,
-    "nCols": n_cols,
-    "cell": config.CELL_SIZE_M,
-    "maxCount": int(g["count"].max()),
-    "w_idx": (w["row"] * n_cols + w["col"]).astype(int).tolist(),
-    "w_count": w["count"].astype(int).tolist(),
-    "w_freq": [float(v) for v in w["freq"]],
-    "w_dir": [None if pd.isna(v) else float(v) for v in w["mean_dir_deg"]],
-    "w_str": [float(v) for v in w["dir_strength"]],
-    "one_idx": (g[(g["count"] == 1)]["row"] * n_cols + g[(g["count"] == 1)]["col"]).astype(int).tolist(),
-}
-ga = route.load_grid()
-main_comp = route.largest_component(ga)
-grid["main_comp"] = [int(r * n_cols + c) for r, c in zip(*np.nonzero(ga.component == main_comp), strict=True)]
+def compact_grid(grid_path):
+    """Compact grid dict (see header of core.js) of a grid parquet; also returns (x0, y0, n_cols)."""
+    g = pd.read_parquet(grid_path).sort_values(["row", "col"])
+    n_rows = int(g["row"].max()) + 1
+    n_cols = int(g["col"].max()) + 1
+    x0 = float(g["x_center"].min() - config.CELL_SIZE_M / 2)
+    y0 = float(g["y_center"].min() - config.CELL_SIZE_M / 2)
+    w = g[g["is_water"]]
+    out_grid = {
+        "x0": x0,
+        "y0": y0,
+        "nRows": n_rows,
+        "nCols": n_cols,
+        "cell": config.CELL_SIZE_M,
+        "maxCount": int(g["count"].max()),
+        "w_idx": (w["row"] * n_cols + w["col"]).astype(int).tolist(),
+        "w_count": w["count"].astype(int).tolist(),
+        "w_freq": [float(v) for v in w["freq"]],
+        "w_dir": [None if pd.isna(v) else float(v) for v in w["mean_dir_deg"]],
+        "w_str": [float(v) for v in w["dir_strength"]],
+        "one_idx": (g[(g["count"] == 1)]["row"] * n_cols + g[(g["count"] == 1)]["col"]).astype(int).tolist(),
+    }
+    ga_ = route.load_grid(grid_path)
+    comp = route.largest_component(ga_)
+    rc_ = np.nonzero(ga_.component == comp)
+    out_grid["main_comp"] = [int(r * n_cols + c) for r, c in zip(*rc_, strict=True)]
+    return out_grid, x0, y0, n_cols
+
+
+grid, x0, y0, n_cols = compact_grid(config.GRID_PATH)
 
 # --- all tracks, DP points (for animation) ---
 with duckdb.connect() as con:
@@ -188,8 +195,107 @@ if _pairs.exists():
 else:
     print(f"WARNING: {_pairs} missing, skipping holdout_counts")
 
+# --- hold-out example pair on the TRAIN grid, hand-calc table, meta ---
+EXTRA = {}
+if config.HOLDOUT_GRID_PATH.exists() and _pairs.exists():
+    hgrid, hx0, hy0, hn_cols = compact_grid(config.HOLDOUT_GRID_PATH)
+    EXTRA["holdout_grid"] = hgrid
+
+    # secim kurali: S->N / N->S, freq kotulesir, freq_dir en iyi; en buyuk (freq - freq_dir) farki
+    hm = pd.read_csv(_pairs)
+    fr = hm.pivot(index="pair_id", columns="method", values="frechet_km")
+    grp = hm.drop_duplicates("pair_id").set_index("pair_id")["group"]
+    fr = fr.assign(group=grp).dropna()
+    gap = fr["astar_freq"] - fr["astar_freq_dir"]
+    ok = (
+        fr["group"].isin(config.SLIDES_EXAMPLE_GROUPS)
+        & (fr["astar_freq"] > fr["astar"])
+        & (fr["astar_freq_dir"] < fr[["astar", "astar_freq"]].min(axis=1))
+    )
+    if ok.any():
+        cand_ = gap[ok]
+    else:
+        print("WARNING: no pair satisfies the example rule, falling back to largest astar - astar_freq_dir")
+        cand_ = (fr["astar"] - fr["astar_freq_dir"])[fr["group"].isin(config.SLIDES_EXAMPLE_GROUPS)]
+    best = cand_.max()
+    ex_pid = int(sorted(cand_[cand_ == best].index)[0])  # tie-break: smallest pair_id
+
+    full_summary = pd.read_parquet(config.TRAJ_SUMMARY)
+    train_s, test_s, cross_s = route.split_trajectories(full_summary)
+    cand_all = route.assign_edge_group(test_s)
+    sampled = route.sample_holdout_pairs(cand_all)
+    one = sampled[sampled["pair_id"] == ex_pid]
+    assert len(one) == 1, f"pair_id {ex_pid} not in resampled hold-out pairs"
+    h_ga = route.load_grid(config.HOLDOUT_GRID_PATH)
+    h_pts = route._points_for(config.TRAJ_POINTS, one)
+    h_metrics, h_routes = route.route_metrics(h_ga, one, h_pts)
+    ref = hm[hm["pair_id"] == ex_pid].set_index("method")
+    for _, r in h_metrics.iterrows():
+        for col in ("frechet_km", "path_km"):
+            assert abs(r[col] - ref.loc[r["method"], col]) < config.SLIDES_CHECK_TOL_KM, (
+                f"hold-out recompute mismatch {ex_pid} {r['method']} {col}: "
+                f"{r[col]} vs {ref.loc[r['method'], col]}"
+            )
+    tid = one["traj_id"].iloc[0]
+    rc = route._real_curves(h_pts)[tid]
+    rs = route.resample_polyline_m(rc, config.FRECHET_RESAMPLE_M)
+    ex = {
+        "id": ex_pid,
+        "traj": tid,
+        "group": str(one["group"].iloc[0]),
+        "type": str(one["ship_type"].iloc[0]),
+        "start": [round(rc[0, 0] - hx0, 1), round(rc[0, 1] - hy0, 1)],
+        "end": [round(rc[-1, 0] - hx0, 1), round(rc[-1, 1] - hy0, 1)],
+        "real": [[round(a - hx0, 1), round(b - hy0, 1)] for a, b in rs],
+        "routes": {},
+        "m": {},
+    }
+    for meth, rg in h_routes.sort_values(["method", "seq"]).groupby("method"):
+        cols = ((rg["x"] - hx0) / config.CELL_SIZE_M - 0.5).round().astype(int)
+        rows_ = ((rg["y"] - hy0) / config.CELL_SIZE_M - 0.5).round().astype(int)
+        ex["routes"][meth] = (rows_ * hn_cols + cols).tolist()
+    for _, r in h_metrics.iterrows():
+        ex["m"][r["method"]] = {
+            "path": round(r["path_km"], 3),
+            "fr": round(r["frechet_km"], 3),
+            "freq": round(r["mean_freq"], 3),
+            "exp": int(r["n_expanded"]),
+        }
+    EXTRA["holdout_example"] = ex
+    print(
+        "holdout example:",
+        ex_pid,
+        ex["group"],
+        {m: round(float(ref.loc[m, "frechet_km"]), 3) for m in METHODS},
+    )
+
+    EXTRA["holdout_meta"] = {
+        "train_end": config.HOLDOUT_TRAIN_END,
+        "test_start": config.HOLDOUT_TEST_START,
+        "n_train": int(len(train_s)),
+        "n_test": int(len(test_s)),
+        "n_crossing": int(len(cross_s)),
+        "candidates": {g: int((cand_all["group"] == g).sum()) for g in config.HOLDOUT_GROUPS},
+    }
+else:
+    print("WARNING: hold-out grid or metrics missing, skipping holdout_grid/example/meta")
+
+# --- hand-calc table (edge_cost_m) ---
+hand_calc = []
+for label, f, s_, delta_deg, pen, expected in config.SLIDES_HAND_CALC_ROWS:
+    cost = route.edge_cost_m(
+        config.SLIDES_HAND_STEP_M, f, s_, 0.0, delta_deg,
+        config.SLIDES_HAND_ALPHA_FREQ, config.SLIDES_HAND_ALPHA_DIR,
+    )
+    assert abs(cost - expected) < 1e-6, f"hand_calc {label}: {cost} != {expected}"
+    hand_calc.append({"label": label, "step": config.SLIDES_HAND_STEP_M, "freq": f, "pen": pen,
+                      "alpha_freq": config.SLIDES_HAND_ALPHA_FREQ, "alpha_dir": config.SLIDES_HAND_ALPHA_DIR,
+                      "cost": round(cost, 3)})
+EXTRA["hand_calc"] = hand_calc
+
 out = {
     **holdout,
+    **EXTRA,
     "grid": grid,
     "tracks": tracks,
     "t0": t_min,

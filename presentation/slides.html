@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Gemiler en kısa yoldan gitmez: AIS trafiğiyle trafik-farkında A*</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<div class="reveal">
+<div class="slides">
+
+<!-- -->
+<section id="s-title" class="title-slide">
+  <h1>Gemiler en kısa yoldan gitmez: AIS trafiğiyle trafik-farkında A*</h1>
+  <p class="sub">Tarihsel AIS verisinden öğrenilen trafik gridiyle rota planlama</p>
+  <p class="who">Abdullah Enes Haşıl</p>
+  <p class="meta">Seminer · 30 Kasım 2026</p>
+  <p class="meta">Bölge: Büyük Belt (Storebælt), Danimarka ·
+    <span data-num="cfg:LAT_MIN" data-fmt="d2"></span>–<span data-num="cfg:LAT_MAX" data-fmt="d2"></span>° K,
+    <span data-num="cfg:LON_MIN" data-fmt="d2"></span>–<span data-num="cfg:LON_MAX" data-fmt="d2"></span>° D ·
+    <span data-num="day:data_start" data-fmt="dm"></span>–<span data-num="day:data_end" data-fmt="dmy"></span> (<span data-num="day:n_days" data-fmt="int"></span> gün)</p>
+  <aside class="notes">
+    (~0,5 dk)
+    Bugün gemilerin neden en kısa yolu seçmediğini ve bunu geçmiş AIS verisinden öğrenip rota planlamaya katmanın işe yarayıp yaramadığını anlatacağım.
+    Bölge Büyük Belt, veri <span data-num="day:n_days" data-fmt="int"></span> günlük Danimarka Denizcilik Kurumu AIS verisi.
+    Akılda tut: <span data-num="day:n_days" data-fmt="int"></span> günlük veri, tek bölge.
+  </aside>
+</section>
+<!-- -->
+<section id="s-agenda">
+  <h2>Sunum beş bölümden oluşuyor</h2>
+  <div class="body">
+    <ol class="agenda">
+      <li><b>Giriş</b><span>problem ve AIS verisi</span></li>
+      <li><b>Literatür ve katkı</b><span>mevcut çalışmalar, araştırma sorusu, katkılar</span></li>
+      <li><b>Metodoloji</b><span>veri hattı, grid, maliyet fonksiyonu, A*, değerlendirme</span></li>
+      <li><b>Bulgular</b><span>rotalar, ana sonuç, yalnız sıklık, duyarlılık</span></li>
+      <li><b>Sonuç</b><span>çıkarımlar, sınırlar, sonraki adım</span></li>
+    </ol>
+  </div>
+  <aside class="notes">
+    (~0,5 dk) Sunum beş bölümden oluşuyor: giriş, literatür ve katkı, metodoloji, bulgular, sonuç.
+    Önce problemi ve veriyi, sonra literatürü ve katkımızı anlatacağım.
+    Akılda tut: beş bölüm.
+  </aside>
+</section>
+
+<!-- -->
+<section id="s-problem" data-section="Giriş">
+  <h2>En kısa rota, kaptanın rotası değil</h2>
+  <div class="body">
+  <div class="row">
+    <div class="canvas-wrap"><canvas id="cv-problem" width="1080" height="1800"></canvas></div>
+    <div class="side">
+      <ul class="legend">
+        <li><span class="line real"></span>Gerçek iz (AIS)</li>
+        <li><span class="line astar"></span>A* (en kısa yol)</li>
+        <li><span class="sw water"></span>Su hücresi (AIS'ten)</li>
+      </ul>
+      <div class="big"><span data-num="ex:astar:fr" data-fmt="d2"></span> km</div>
+      <p class="cap-big">A* rotasının gerçek izden en büyük uzaklığı (Fréchet)</p>
+      <p class="caption">örnek test yolculuğu (hold-out)</p>
+    </div>
+  </div>
+  </div>
+  <aside class="notes">
+    (~1 dk)
+    Sol tarafta gerçek bir yük gemisinin izi, yanında aynı başlangıç ve bitiş için en kısa yol olan A* rotası var.
+    İkisi aynı yerde değil: gemi tecrübeli kaptanın seçtiği koridorlarda gidiyor, A* ise düz çizgiye yakın gidiyor.
+    Akılda tut: bu örnekte sapma <span data-num="ex:astar:fr" data-fmt="d2"></span> km.
+  </aside>
+</section>
+<!-- -->
+<section id="s-ais" data-section="Giriş">
+  <h2>AIS, her geminin konumunu ve rotasını birkaç saniyede bir yayınlar</h2>
+  <div class="body">
+    <div class="row ais-row">
+      <ul class="bullets ais-list">
+        <li>VHF vericisiyle (transponder) yayınlanır.</li>
+        <li><b>Dinamik mesaj:</b> konum, SOG (hız, knot), COG (rota, derece).</li>
+        <li><b>Statik mesaj:</b> MMSI, gemi tipi, boyut.</li>
+        <li><b>Kaynak:</b> Danish Maritime Authority (DMA) açık verisi.</li>
+        <li><b>Bölge:</b> Büyük Belt, <span data-num="cfg:LAT_MIN" data-fmt="d2"></span>–<span data-num="cfg:LAT_MAX" data-fmt="d2"></span>° K, <span data-num="cfg:LON_MIN" data-fmt="d2"></span>–<span data-num="cfg:LON_MAX" data-fmt="d2"></span>° D.</li>
+        <li><b>Dönem:</b> <span data-num="day:data_start" data-fmt="dm"></span>–<span data-num="day:data_end" data-fmt="dmy"></span> (<span data-num="day:n_days" data-fmt="int"></span> gün), <span data-num="raw:sum" data-fmt="mil"></span> milyon ham satır.</li>
+      </ul>
+      <div class="canvas-wrap"><canvas id="cv-region" width="720" height="1224"></canvas></div>
+    </div>
+  </div>
+  <aside class="notes">
+    (~1 dk) AIS, gemilerin VHF vericisiyle yayınladığı konum, hız ve rota bilgisi; ayrıca MMSI ve gemi tipi gibi statik bilgiler.
+    Veriyi Danimarka Denizcilik Kurumu açık veri olarak yayınlıyor; biz Büyük Belt bölgesini ve <span data-num="day:n_days" data-fmt="int"></span> günü aldık.
+    Akılda tut: <span data-num="raw:sum" data-fmt="mil"></span> milyon ham satır.
+  </aside>
+</section>
+
+<!-- -->
+<section id="s-lit" data-section="Literatür ve katkı">
+  <h2>AIS'ten çıkarılan trafik bilgisi rota planlamada giderek daha çok kullanılıyor</h2>
+  <div class="body">
+    <table class="tbl lit">
+      <tr><th>Çalışma</th><th>Yöntem</th><th>AIS'ten ne kullanılıyor</th><th>Değerlendirme</th></tr>
+      <tr><td>Choi vd. (2026)<br><i>Ocean Eng. 343</i></td><td>HFDA*: frekans ve yön farkındalıklı A*; ENC engelleri, quadtree, Douglas-Peucker</td><td>Frekans + yön</td><td>Klasik A*'a göre tarihsel izlere daha benzer rotalar</td></tr>
+      <tr><td>Yang vd. (2025)<br><i>Ocean Eng. 330</i></td><td>TFIA*: Genelleştirilmiş Voronoi ile graf bölme (düzensiz poligonlar)</td><td>K-means + blue-noise örnekleme ile trafik özellikleri</td><td>5 kriterde daha iyi, daha düşük hesap/bellek maliyeti</td></tr>
+      <tr><td>Deng &amp; Ren (2025)<br><i>Informatica 49(5)</i></td><td>ADSRP: DBSCAN ile uç nokta kümeleme, Transformer tabanlı Siamese ağ</td><td>Uç nokta kümeleri; Siamese ağla rota filtreleme</td><td>—</td></tr>
+      <tr><td>Svøðstein &amp; Kristmundsson (2026)<br><i>ICOIN</i></td><td>"Data Quality Over Algorithms": AIS gemi sınıflandırması (rota planlama değil)</td><td>Veri kalitesi</td><td>Veri kalitesi, algoritma seçiminden daha belirleyici</td></tr>
+      <tr class="ours"><td>Bu çalışma</td><td>A* + frekans + yön, düzenli <span data-num="cfg:CELL_SIZE_M" data-fmt="d0"></span> m grid</td><td>Frekans + yön (yalnız eğitim günlerinden)</td><td>Eğitim/test günleri ayrı; Wilcoxon</td></tr>
+    </table>
+  </div>
+  <aside class="notes">
+    (~1,5 dk) Son yıllarda AIS'ten trafik bilgisi çıkarıp A* ile birleştiren çalışmalar var: Choi vd. frekans ve yönü, Yang vd. graf bölmeyi kullanıyor. Deng ve Ren ise A* değil; uç nokta kümeleme ve Siamese ağ ile rota filtreleme yapıyor.
+    Svøðstein ve Kristmundsson ise rota planlama değil gemi sınıflandırmasında, AIS'te veri kalitesinin algoritmadan daha belirleyici olduğunu gösteriyor.
+    Bizim çalışma düzenli bir gridle A*'ı frekans ve yönle genişletiyor ve eğitim/test günlerini ayırıyor.
+    Akılda tut: dört ilgili çalışma, hepsi 2025-2026.
+  </aside>
+</section>
+
+<!-- -->
+<section id="s-rq" data-section="Literatür ve katkı">
+  <h2>Soru: trafik bilgisi rotaları gerçek davranışa yaklaştırır mı?</h2>
+  <div class="body">
+    <div class="split-cards rq">
+      <div class="card train"><h3>Araştırma sorusu</h3>
+        <p>Geçmiş AIS verisinden çıkarılan trafik yoğunluğu ve yönü, A* rotalarını gerçek gemi davranışına yaklaştırır mı?</p></div>
+      <div class="card test"><h3>Hipotez</h3>
+        <p>Trafik-farkında A* biraz daha uzun, ama gerçek izlere belirgin biçimde daha yakın rotalar üretir.</p></div>
+    </div>
+  </div>
+  <aside class="notes">
+    (~0,75 dk) Soru basit: geçmiş AIS verisinden trafik yoğunluğu ve yönünü çıkarırsak A* rotaları gerçek gemilere yaklaşır mı?
+    Hipotezim, rotaların biraz uzayacağı ama gerçek izlere belirgin biçimde yaklaşacağı.
+    Akılda tut: ölçüt Fréchet mesafesi, yol uzunluğu bedel.
+  </aside>
+</section>
+
+<!-- -->
+<section id="s-contrib" data-section="Literatür ve katkı">
+  <h2>Dört katkı: maliyet, sızıntısız değerlendirme, bulgu, açık hat</h2>
+  <div class="body">
+    <ol class="bullets numbered">
+      <li>Sıklık ve yön, ters çevrilmiş bir maliyet olarak modellenir: yoğun hücre ucuz, seyrek hücre pahalı.</li>
+      <li>Eğitim ve test günleri ayrılmış, sızıntısız değerlendirme.</li>
+      <li>Bulgu: sıklık tek başına yetmez, yön terimi şart.</li>
+      <li>Açık, tekrarlanabilir hat: DMA ham verisinden slayta tek komut zinciri.</li>
+    </ol>
+  </div>
+  <aside class="notes">
+    (~1 dk) Dört katkı var. Birincisi, sıklık ve yönü yoğun hücreyi ucuzlatan bir maliyetle modelliyoruz.
+    İkincisi, eğitim ve test günlerini ayırıyoruz. Üçüncüsü, yalnız sıklığın yetmediğini gösteriyoruz. Dördüncüsü, tüm hat açık ve tekrarlanabilir.
+    Akılda tut: dört katkı.
+  </aside>
+</section>
+
+<!-- -->
+<section id="s-pipe" data-section="Metodoloji">
+  <h2>Ham AIS verisinden değerlendirmeye tek bir otomatik hat</h2>
+  <div class="body">
+    <div class="pipe-row">
+      <div class="stage data"><b>İndirme</b><span>DMA günlük ZIP (aisdata.ais.dk)</span></div><div class="arr">→</div>
+      <div class="stage data"><b>Kırpma ve temizleme</b><span>DuckDB: bbox, Class A, geçerli MMSI</span></div><div class="arr">→</div>
+      <div class="stage data"><b>Parquet</b><span>günlük temiz veri</span></div><div class="arr">→</div>
+      <div class="stage data"><b>Yörünge çıkarma</b><span>tekrar, durağan, hız filtresi, DP sadeleştirme</span></div>
+    </div>
+    <div class="pipe-down">↓</div>
+    <div class="pipe-row">
+      <div class="stage grid"><b>Grid</b><span>sıklık, yön, su maskesi (<span data-num="cfg:CELL_SIZE_M" data-fmt="d0"></span> m hücre)</span></div><div class="arr">→</div>
+      <div class="stage route"><b>A* varyantları</b><span>A* · A* + frekans · A* + frekans + yön</span></div><div class="arr">→</div>
+      <div class="stage eval"><b>Değerlendirme</b><span>Fréchet, Wilcoxon, eğitim/test ayrımı</span></div>
+    </div>
+  </div>
+  <aside class="notes">
+    (~1 dk) Hat tek komutla çalışıyor: DMA günlük ZIP dosyaları indirilip DuckDB ile kırpılıyor ve temizleniyor, Parquet'e yazılıyor.
+    Sonra yörüngeler çıkarılıp sadeleştiriliyor, grid kuruluyor, üç A* varyantı çalışıyor ve değerlendirme yapılıyor.
+    Akılda tut: yedi aşama, tek komut zinciri.
+  </aside>
+</section>
+
+<!-- -->
+<section id="s-funnel" data-section="Metodoloji">
+  <h2><span data-num="raw:sum" data-fmt="mil"></span> milyon AIS satırından <span data-num="fun:short_tracks:tracks" data-fmt="int"></span> yolculuk çıkardık</h2>
+  <div class="body">
+  <div class="fig-center"><img class="fig wide" src="{{FIG:funnel}}" alt="Veri hunisi"></div>
+  </div>
+  <aside class="notes">
+    (~0,75 dk)
+    Ham veri <span data-num="day:n_days" data-fmt="int"></span> günde <span data-num="raw:sum" data-fmt="mil"></span> milyon satır. Kutu içi, sınıf A, geçerli MMSI, yinelenenler, durağan gemiler ve hız filtresinden sonra geriye yolculuk kalıyor.
+    Ham CSV'yi hiç belleğe yüklemeden DuckDB ile işledik.
+    Akılda tut: <span data-num="fun:short_tracks:tracks" data-fmt="int"></span> yolculuk, <span data-num="fun:short_tracks:ships" data-fmt="int"></span> gemiden.
+  </aside>
+</section>
+<!-- -->
+<section id="s-grid" data-section="Metodoloji">
+  <h2>Her hücre trafik sıklığını ve yönünü saklar</h2>
+  <div class="body">
+    <div class="row grid-row">
+      <div class="canvas-wrap"><canvas id="cv-grid" width="848" height="1440"></canvas></div>
+      <div class="canvas-wrap"><canvas id="cv-grid-zoom" width="1440" height="1440"></canvas></div>
+      <div class="side">
+        <div class="ramp-legend">
+          <canvas id="cv-ramp" width="400" height="28"></canvas>
+          <div class="ramp-ends"><span>0</span><span>1</span></div>
+          <p>göreli trafik sıklığı <b>f</b> (0–1)</p>
+        </div>
+        <p class="arrow-legend">→ ok: baskın yön (<b>s</b> yüksek hücreler)</p>
+        <p class="note">Sağda: koridorun yakınlaştırması, iki zıt yönlü şerit</p>
+        <p class="caption">eğitim gridi (<span data-num="day:train_start" data-fmt="dd"></span>–<span data-num="day:train_end" data-fmt="dm"></span>),
+          <span data-num="water:train" data-fmt="int"></span> su hücresi</p>
+      </div>
+    </div>
+  </div>
+  <aside class="notes">
+    (~1 dk)
+    Bölgeyi <span data-num="cfg:CELL_SIZE_M" data-fmt="d0"></span> metrelik hücrelere böldük. Her hücre kaç geminin geçtiğini ve ağırlıklı hangi yöne gittiğini saklıyor.
+    Sağdaki yakınlaştırmada iki şerit ve zıt yönlü oklar görülüyor. Grid yalnızca eğitim günlerinden kuruldu.
+    Akılda tut: hücre başına iki bilgi, sıklık ve yön.
+  </aside>
+</section>
+<!-- -->
+<section id="s-cost" data-section="Metodoloji">
+  <h2>Maliyet: mesafe × yoğunluk cezası × yön cezası</h2>
+  <div class="body">
+  <div class="formula">{{K:cost}}</div>
+  <div class="row cost-row">
+    <ul class="sym">
+      <li>{{K:d}} adım uzunluğu (m)</li>
+      <li>{{K:f}} normalize sıklık (0–1)</li>
+      <li>{{K:s}} yön tutarlılığı (0–1)</li>
+      <li>{{K:dtheta}} hareket ile hücrenin ortalama yönü arasındaki fark</li>
+      <li>{{K:af}} = <span data-num="cfg:METHODS:astar_freq_dir:0" data-fmt="d0"></span>, {{K:ad}} = <span data-num="cfg:METHODS:astar_freq_dir:1" data-fmt="d0"></span></li>
+    </ul>
+    <div class="tbl-wrap">
+      <table id="tbl-hand" class="tbl"></table>
+      <p class="caption">örnek değerler (illüstratif), adım = <span data-num="hand:0:step" data-fmt="d0"></span> m</p>
+    </div>
+  </div>
+  </div>
+  <aside class="notes">
+    (~1,5 dk)
+    Maliyet adım uzunluğu çarpı iki ceza. Seyrek hücre pahalı, yoğun hücre ucuz; ters yöne gitmek de ayrıca pahalı.
+    Tablodaki üç satır elle hesaplanmış örnek: yoğun ve aynı yön en ucuz, yoğun ama ters yön ortada, seyrek en pahalı.
+    Akılda tut: aynı <span data-num="hand:0:step" data-fmt="d0"></span> metrelik adım <span data-num="hand:0:cost" data-fmt="d0"></span>, <span data-num="hand:1:cost" data-fmt="d0"></span> veya <span data-num="hand:2:cost" data-fmt="d0"></span> metreye mal oluyor.
+  </aside>
+</section>
+<!-- -->
+<section id="anim-astar" data-section="Metodoloji">
+  <h2>A* hedefe doğru hücre hücre genişler</h2>
+  <div class="body">
+  <div class="row">
+    <div class="canvas-wrap"><canvas id="cv-anim" width="1080" height="1800"></canvas></div>
+    <div class="side">
+      <div class="big small-big">genişletilen hücre:<br><span id="anim-count">0</span> / <span id="anim-total"></span></div>
+      <ul class="legend">
+        <li><span class="sw closed"></span>genişletilmiş hücre</li>
+        <li><span class="sw frontier"></span>sınır (açık liste)</li>
+        <li><span class="line astar"></span>bulunan yol</li>
+      </ul>
+      <p class="hint">→/Boşluk: adım · P: oynat/durdur · R: sıfırla</p>
+      <p class="caption">düz A*: yalnızca mesafe, trafik bilgisi yok</p>
+    </div>
+  </div>
+  </div>
+  <aside class="notes">
+    (~1,5 dk)
+    A* hedefe en umut verici hücreyi seçip genişletiyor; mesafe artı hedefe kuş uçuşu tahmin.
+    Animasyonda her adımda bir grup hücre genişliyor, sonunda en kısa yol bulunuyor.
+    Akılda tut: bu çiftte toplam <span data-num="ex:astar:exp" data-fmt="int"></span> hücre genişletildi.
+  </aside>
+</section>
+<!-- -->
+<section id="s-split" data-section="Metodoloji">
+  <h2>Değerlendirme sızıntısız: eğitim ve test günleri ayrı</h2>
+  <div class="body">
+  <div id="timeline" class="timeline"></div>
+  <div class="split-cards">
+    <div class="card train">
+      <h3>Eğitim</h3>
+      <p><span data-num="meta:n_train" data-fmt="int"></span> yolculuk</p>
+      <p class="arrow-line">→ trafik gridi (<span data-num="water:train" data-fmt="int"></span> su hücresi)</p>
+    </div>
+    <div class="card test">
+      <h3>Test</h3>
+      <p><span data-num="meta:n_test" data-fmt="int"></span> yolculuk; gece yarısını kesen <span data-num="meta:n_crossing" data-fmt="int"></span> iz dışarıda</p>
+      <p class="arrow-line">→ <span data-num="cnt:n_pairs" data-fmt="int"></span> çift = <span data-num="cfg:N_HOLDOUT_GROUPS" data-fmt="int"></span> grup × <span data-num="cfg:HOLDOUT_N_PER_GROUP" data-fmt="int"></span></p>
+      <div id="group-chips" class="chips"></div>
+    </div>
+  </div>
+  </div>
+  <aside class="notes">
+    (~1 dk)
+    Grid yalnızca eğitim günlerinin izlerinden kuruldu; test günlerinin izleri gride hiç girmedi. Böylece sonuçta sızıntı yok.
+    Test yolculuklarından gece yarısını kesenler dışarıda bırakıldı, kalanlardan <span data-num="cfg:N_HOLDOUT_GROUPS" data-fmt="int"></span> grupta rastgele <span data-num="cfg:HOLDOUT_N_PER_GROUP" data-fmt="int"></span> çift seçildi.
+    Akılda tut: <span data-num="cnt:n_pairs" data-fmt="int"></span> test çifti.
+  </aside>
+</section>
+<!-- -->
+<section id="anim-routes" data-section="Bulgular">
+  <h2>Yalnız sıklık ters şeride kayar; yön terimi doğru şeritte tutar</h2>
+  <div class="body">
+  <div class="row">
+    <div class="canvas-wrap"><canvas id="cv-routes" width="1500" height="1560"></canvas></div>
+    <div class="side">
+      <ul class="legend routes-legend">
+        <li><span class="line real"></span>Gerçek iz</li>
+        <li class="fragment" data-fragment-index="0"><span class="line astar"></span>A* <b class="fr">Fréchet <span data-num="ex:astar:fr" data-fmt="d2"></span> km</b></li>
+        <li class="fragment" data-fragment-index="1"><span class="line freq"></span>A* + frekans <b class="fr">Fréchet <span data-num="ex:astar_freq:fr" data-fmt="d2"></span> km</b></li>
+        <li class="fragment" data-fragment-index="2"><span class="line dir"></span>A* + frekans + yön <b class="fr">Fréchet <span data-num="ex:astar_freq_dir:fr" data-fmt="d2"></span> km</b></li>
+      </ul>
+      <p class="caption">örnek test yolculuğu, en büyük farkla seçildi (illüstratif); genel sonuç bir sonraki slaytta</p>
+      <p class="caption small-note">Soluk oklar: hücrelerin baskın yönü</p>
+    </div>
+  </div>
+  </div>
+  <aside class="notes">
+    (~1,5 dk)
+    Aynı yolculuk, üç yöntem. Önce A*; sonra frekans eklenince rota yoğun koridora giriyor ama gemilerin ters yöne gittiği şeride geçebiliyor.
+    Yön terimi eklenince rota doğru şeritte kalıyor ve gerçek ize yaklaşıyor. Bu örnek en büyük farkla seçildi, yani illüstratif.
+    Akılda tut: Fréchet <span data-num="ex:astar_freq:fr" data-fmt="d2"></span> km'den <span data-num="ex:astar_freq_dir:fr" data-fmt="d2"></span> km'ye.
+  </aside>
+</section>
+<!-- -->
+<section id="s-result" data-section="Bulgular">
+  <h2>Yön terimiyle medyan sapma yaklaşık %<span data-num="drop:ALL:astar_freq_dir" data-fmt="pct"></span> düşer</h2>
+  <div class="body">
+  <div class="row top">
+    <div class="fig-half"><img class="fig" src="{{FIG:holdout}}" alt="Grup başına medyan Fréchet"></div>
+    <div class="tbl-wrap"><table id="tbl-result" class="tbl"></table>
+      <p class="caption small-note">S→N: güneyden kuzeye · N→S: kuzeyden güneye · WEST: batı bağlantılı. K–B–Y: A*'a karşı kazanç–beraberlik–kayıp (çift sayısı).</p></div>
+  </div>
+  <p class="insample" id="insample-line"></p>
+  </div>
+  <aside class="notes">
+    (~1,5 dk)
+    Gruplar ve hepsi birlikte. Yön terimli yöntem her grupta medyan sapmayı belirgin biçimde düşürüyor; tüm çiftlerde yaklaşık %<span data-num="drop:ALL:astar_freq_dir" data-fmt="pct"></span>.
+    Wilcoxon p-değerleri küçük ama çiftler koridor ve gün paylaştığı için iyimser, son slaytta söyleyeceğim.
+    Akılda tut: medyan <span data-num="h:ALL:astar:frechet_km_median" data-fmt="d2"></span> km'den <span data-num="h:ALL:astar_freq_dir:frechet_km_median" data-fmt="d2"></span> km'ye.
+  </aside>
+</section>
+<!-- -->
+<section id="s-freq" data-section="Bulgular">
+  <h2>Yalnız sıklık güvenilir değil: bir grupta sapmayı artırıyor</h2>
+  <div class="body">
+  <div class="tbl-wrap wide"><table id="tbl-freq" class="tbl big-tbl"></table></div>
+  <p class="callout" id="freq-callout"></p>
+  </div>
+  <aside class="notes">
+    (~1 dk)
+    Yalnız frekans eklemek her grupta işe yaramıyor. Güneyden kuzeye grupta medyan sapma kötüleşiyor, batıda ise iyileşiyor.
+    Sebep ters şeride kayma: yoğun ama yanlış yön. Yön terimi bunu düzeltiyor.
+    Akılda tut: S→N'de <span data-num="h:S->N:astar:frechet_km_median" data-fmt="d2"></span> → <span data-num="h:S->N:astar_freq:frechet_km_median" data-fmt="d2"></span> km.
+  </aside>
+</section>
+<!-- -->
+<section id="s-sens" data-section="Bulgular">
+  <h2>Küçük bir yön ağırlığı bile genel (Tümü) medyan sapmayı keskin düşürür; sonrası düzleşir</h2>
+  <div class="body">
+    <div class="row">
+      <div class="canvas-wrap"><canvas id="cv-sens" width="2200" height="1360"></canvas></div>
+      <div class="side">
+        <ul class="legend" id="sens-legend"></ul>
+        <p class="caption">medyan Fréchet (km); α<sub>f</sub> = <span data-num="cfg:METHODS:astar_freq:0" data-fmt="d0"></span> sabit; α<sub>d</sub> = 0: yalnız frekans</p>
+      </div>
+    </div>
+  </div>
+  <aside class="notes">
+    (~1 dk) Yön ağırlığını sıfırdan dörde değiştirdik. Genel (Tümü) medyanda küçük bir ağırlık bile sapmayı keskin biçimde düşürüyor, sonrası düz.
+    Bazı gruplarda yüksek ağırlıkta hafif bir geri dönüş var, yani çok büyük ağırlık da iyi değil; ama sonuç ince ayara bağlı değil.
+    Akılda tut: ALL medyanı α=0'da <span data-num="sens:ALL:0:frechet_km_median" data-fmt="d2"></span> km, α=1'de <span data-num="sens:ALL:1:frechet_km_median" data-fmt="d2"></span> km.
+  </aside>
+</section>
+
+<!-- -->
+<section id="s-concl" data-section="Sonuç">
+  <h2>Yön terimi rotaları gerçek izlere yaklaştırır; bedel küçük</h2>
+  <div class="body">
+    <ol class="bullets numbered">
+      <li>Yön terimi medyan Fréchet sapmasını %<span data-num="drop:ALL:astar_freq_dir" data-fmt="pct"></span> düşürdü (<span data-num="h:ALL:astar:frechet_km_median" data-fmt="d2"></span> → <span data-num="h:ALL:astar_freq_dir:frechet_km_median" data-fmt="d2"></span> km).</li>
+      <li>Yalnız sıklık güvenilir değil: S→N'de sapma arttı (<span data-num="h:S->N:astar:frechet_km_median" data-fmt="d2"></span> → <span data-num="h:S->N:astar_freq:frechet_km_median" data-fmt="d2"></span> km).</li>
+      <li>Bedel küçük: medyan yol uzunluğu yalnızca %<span data-num="pathup:ALL:astar_freq_dir" data-fmt="pct"></span> arttı (<span data-num="h:ALL:astar:path_km_median" data-fmt="d1"></span> → <span data-num="h:ALL:astar_freq_dir:path_km_median" data-fmt="d1"></span> km).</li>
+    </ol>
+  </div>
+  <aside class="notes">
+    (~1 dk) Üç çıkarım: yön terimi sapmayı yaklaşık %<span data-num="drop:ALL:astar_freq_dir" data-fmt="pct"></span> düşürüyor, yalnız sıklık güvenilir değil, bedel ise yol uzunluğunda çok küçük bir artış.
+    Hipotezimiz bu veride doğrulandı; sınırlarını sıradaki slaytta söyleyeceğim.
+    Akılda tut: sapma %<span data-num="drop:ALL:astar_freq_dir" data-fmt="pct"></span> azaldı, yol %<span data-num="pathup:ALL:astar_freq_dir" data-fmt="pct"></span> uzadı.
+  </aside>
+</section>
+
+<!-- -->
+<section id="s-limits" data-section="Sonuç">
+  <h2>Sonuçlar <span data-num="day:test_days" data-fmt="int"></span> test günü ve tek bölgeyle sınırlı</h2>
+  <div class="body">
+  <ul class="bullets">
+    <li>Yalnızca <span data-num="day:test_days" data-fmt="int"></span> test günü; tek bölge (Büyük Belt).</li>
+    <li>WEST grubunda yalnız <span data-num="cand:WEST" data-fmt="int"></span> aday var, <span data-num="cnt:WEST" data-fmt="int"></span> çift seçildi (S→N: <span data-num="cand:S->N" data-fmt="int"></span>, N→S: <span data-num="cand:N->S" data-fmt="int"></span> aday).</li>
+    <li>Doğu bağlantılı ve aynı kenarlı çiftler değerlendirilmedi.</li>
+    <li>p-değerleri iyimser: çiftler koridor ve gün paylaşıyor (sahte tekrar).</li>
+    <li>Su maskesi AIS'ten (sayı ≥ <span data-num="cfg:MIN_WATER_COUNT" data-fmt="d0"></span>); kıyı çizgisi ve batimetri yok.</li>
+    <li class="next">Tez: EMODnet batimetri, daha fazla gün, gemi tipine özel gridler.</li>
+  </ul>
+  </div>
+  <aside class="notes">
+    (~1 dk)
+    Sonuçların sınırları: yalnızca <span data-num="day:test_days" data-fmt="int"></span> test günü ve tek bölge; bir grupta aday sayısı az.
+    P-değerleri çiftler birbirinden bağımsız olmadığı için iyimser. Su maskesi de AIS'ten çıkarıldı.
+    Tezde batimetri, daha fazla gün ve gemi tipine özel gridleri ekleyeceğim.
+    Akılda tut: sadece <span data-num="day:test_days" data-fmt="int"></span> test günü.
+  </aside>
+</section>
+<!-- -->
+<section id="s-refs" data-section="Sonuç">
+  <h2>Kaynakça</h2>
+  <div class="body">
+    <ul class="refs">
+      <li>Choi, S.-W., Roh, M., Yeo, I.-C., Yoo, W., Han, S. (2026). A route planning method for small ships based on historical AIS data. <i>Ocean Engineering</i>, 343, 123372. doi:10.1016/j.oceaneng.2025.123372</li>
+      <li>Yang, T.-Y., Zou, L., Wu, Z.-X., Chen, W.-M. (2025). An improved A-star algorithm coupled with graph division and AIS data for ship path planning. <i>Ocean Engineering</i>, 330, 121234. doi:10.1016/j.oceaneng.2025.121234</li>
+      <li>Deng, Y., Ren, Y. (2025). ADSRP: A DBSCAN-SNN framework for AIS-based ship route planning using spatiotemporal feature fusion. <i>Informatica</i>, 49(5), 397–410. doi:10.31449/inf.v49i5.8979</li>
+      <li>Svøðstein, J., Kristmundsson, J. (2026). Data quality over algorithms: A multi-factor analysis of AIS vessel classification. <i>ICOIN 2026</i>, IEEE, 13–19.</li>
+      <li>Danish Maritime Authority, AIS verisi (açık veri).</li>
+    </ul>
+  </div>
+  <aside class="notes">(~0,25 dk) Kaynakça; soru gelirse buraya dönülür.</aside>
+</section>
+
+<!-- -->
+<section id="s-thanks" class="title-slide thanks">
+  <h1>İzlediğiniz için teşekkürler</h1>
+  <p class="ask">Sorular?</p>
+  <aside class="notes">(~0,25 dk) Teşekkürler; sorular için ek slaytlara (sızıntı, su maskesi, Fréchet) bakılabilir.</aside>
+</section>
+
+<!-- -->
+<section id="s-appendix" data-section="Ek" data-visibility="uncounted" class="title-slide">
+  <h1>Ek</h1>
+  <p class="sub">Sızıntı, su maskesi, Fréchet tanımı</p>
+  <aside class="notes">Ek slaytlar: soru gelirse kullanılacak.</aside>
+</section>
+<!-- -->
+<section id="a-leak" data-section="Ek" data-visibility="uncounted">
+  <h2>Sızıntı yok: grid yalnızca eğitim günlerinin izlerinden kuruldu</h2>
+  <div class="body">
+  <div class="split-cards">
+    <div class="card train">
+      <h3>Eğitim günleri</h3>
+      <p><span data-num="meta:n_train" data-fmt="int"></span> iz → eğitim gridi</p>
+      <p><span data-num="water:train" data-fmt="int"></span> su hücresi</p>
+    </div>
+    <div class="card test">
+      <h3>Test günleri</h3>
+      <p>Test izleri gride <b>hiç girmez</b>; yalnızca gerçek referans olarak kullanılır.</p>
+      <p><span data-num="day:n_days" data-fmt="int"></span> günlük tam grid: <span data-num="water:full" data-fmt="int"></span> su hücresi (fark: <span data-num="water:diff" data-fmt="int"></span> hücre yalnızca test günlerinde görülür)</p>
+    </div>
+  </div>
+  </div>
+  <aside class="notes">Eğitim gridi test günlerini görmediği için yalnız test günlerinde geçilen <span data-num="water:diff" data-fmt="int"></span> hücre gride dahil değil.</aside>
+</section>
+<!-- -->
+<section id="a-water" data-section="Ek" data-visibility="uncounted">
+  <h2>Su maskesi: yeterince AIS noktası olan hücre su sayılır</h2>
+  <div class="body">
+  <ul class="bullets">
+    <li>Bir hücre, en az <span data-num="cfg:MIN_WATER_COUNT" data-fmt="d0"></span> AIS noktası içeriyorsa su hücresidir (tanım).</li>
+    <li>Kıyı çizgisi veya batimetri kullanılmaz; maske yalnızca gemilerin gittiği yerleri bilir.</li>
+  </ul>
+  </div>
+  <aside class="notes">Eşik <span data-num="cfg:MIN_WATER_COUNT" data-fmt="d0"></span>; bu bir tanım, sonuç değil.</aside>
+</section>
+<!-- -->
+<section id="a-frechet" data-section="Ek" data-visibility="uncounted">
+  <h2>Fréchet mesafesi: iki eğrinin en kötü eşleşme uzaklığı</h2>
+  <div class="body">
+  <div class="formula">{{K:frechet}}</div>
+  <p class="bodytext">"Köpek tasması mesafesi": köpek bir eğri, sahibi öteki eğri üzerinde yürür; tasmanın gereken en kısa uzunluğu. Burada rota ile gerçek iz arasındaki en büyük sapmayı km cinsinden ölçer.</p>
+  </div>
+  <aside class="notes">Fréchet mesafesi iki eğrinin sırasını da hesaba katar.</aside>
+</section>
+
+</div>
+</div>
+<script>
+/*__REVEAL__*/
+</script>
+<script>
+/*__NOTES__*/
+</script>
+<script>
+/*__CORE__*/
+</script>
+<script>
+const CFG = /*__CFG__*/;
+const DATA = /*__DATA__*/;
+</script>
+<script>
+/*__JS__*/
+</script>
+</body>
+</html>

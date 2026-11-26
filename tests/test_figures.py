@@ -765,3 +765,66 @@ def test_fig_freq_grid_no_water(tmp_path):
 
 def test_fig_sensitivity_empty(tmp_path):
     _assert_files(figures.fig_sensitivity(_sens().iloc[0:0], tmp_path))
+
+
+def _by_group():
+    rows = []
+    for gi, g in enumerate([*config.HOLDOUT_GROUPS, config.HOLDOUT_ALL_LABEL]):
+        for mi, m in enumerate(config.METHODS):
+            rows.append(
+                {"group": g, "method": m, "n_pairs": 10 + gi, "n_found": 10 + gi,
+                 "frechet_km_mean": 3.0, "frechet_km_median": 1.0 + gi + 0.1 * mi}
+            )  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def test_fig_holdout_groups(tmp_path):
+    paths = figures.fig_holdout_groups(_by_group(), tmp_path)
+    _assert_files(paths)
+    assert {p.stem for p in paths} == {config.HOLDOUT_FIG_NAME}
+
+
+def test_fig_holdout_groups_content(captured):
+    figures.fig_holdout_groups(_by_group(), None)
+    ax = captured["fig"].axes[0]
+    ticks = [t.get_text() for t in ax.get_xticklabels()]
+    assert ticks == ["S->N\nn=10", "N->S\nn=11", "WEST\nn=12", "ALL\nn=13"]
+    assert ax.get_ylabel() == "Median Fréchet (km)"
+    assert "1.00" in [t.get_text() for t in ax.texts] and len(ax.texts) == 12
+    assert len(ax.get_legend().get_texts()) == 3
+
+
+def test_load_holdout_by_group(tmp_path):
+    _by_group().to_csv(tmp_path / "g.csv", index=False)
+    assert len(figures.load_holdout_by_group(tmp_path / "g.csv")) == 12
+
+
+def test_run_final_include_holdout_flag(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(figures, "load_grid_df", lambda p=None: None)
+    monkeypatch.setattr(figures, "load_routes", lambda p=None: pd.DataFrame({"traj_id": []}))
+    monkeypatch.setattr(figures, "load_points_for", lambda *a: None)
+    for n in ("fig_freq_grid", "fig_routes_example", "fig_metrics", "fig_sensitivity"):
+        monkeypatch.setattr(figures, n, lambda *a, **k: [])
+    monkeypatch.setattr(figures, "load_route_metrics", lambda p=None: None)
+    monkeypatch.setattr(figures, "load_sensitivity", lambda p=None: None)
+    monkeypatch.setattr(figures, "load_holdout_by_group", lambda p=None: None)
+    monkeypatch.setattr(figures, "fig_holdout_groups", lambda *a, **k: called.append(1) or [])
+    figures.run_final(tmp_path)
+    assert called == []
+    figures.run_final(tmp_path, include_holdout=True)
+    assert called == [1]
+
+
+def test_main_holdout_fig_only(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "o"
+    monkeypatch.setattr(config, "ROUTE_METRICS_HOLDOUT_BY_GROUP", tmp_path / "missing.csv")
+    assert figures.main(["--holdout-fig", "--out-dir", str(out)]) == 1
+    assert "Faz 6" in capsys.readouterr().err
+    _by_group().to_csv(tmp_path / "g.csv", index=False)
+    monkeypatch.setattr(config, "ROUTE_METRICS_HOLDOUT_BY_GROUP", tmp_path / "g.csv")
+    assert figures.main(["--holdout-fig", "--out-dir", str(out)]) == 0
+    assert sorted(p.name for p in out.iterdir()) == [
+        f"{config.HOLDOUT_FIG_NAME}.png",
+        f"{config.HOLDOUT_FIG_NAME}.svg",
+    ]

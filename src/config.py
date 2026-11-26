@@ -213,6 +213,27 @@ ROUTE_LINEWIDTHS = {"real": 1.8, "route": 1.6}
 ROUTE_PANELS_SIZE_IN = (11.0, 7.5)
 METRICS_FIG_SIZE_IN = (10.0, 5.5)
 SENS_FIG_SIZE_IN = (7.5, 5.5)
+HOLDOUT_FIG_NAME = "fig10_holdout_groups"
+HOLDOUT_FIG_SIZE_IN = (12.0, 7.5)  # slide figure shown ~1100 px wide (1 pt ~ 1.27 px)
+HOLDOUT_FIG_AXES_FONTSIZE = 20
+HOLDOUT_FIG_TICK_FONTSIZE = 18
+HOLDOUT_FIG_LABEL_FONTSIZE = 16  # bar value labels
+HOLDOUT_FIG_BAR_WIDTH = 0.25
+HOLDOUT_FIG_YHEADROOM = 1.2  # y max = tallest bar x this (legend row space)
 SENS_MEDIAN_ALPHA = 0.45
 SENS_MEDIAN_COLOR = "#D55E00"
 M_PER_DEG_LAT = 111_320.0  # approx. meters per degree (cell polygons in lon/lat)
+
+# --- Slides (Phase 7) ---
+SLIDES_EXAMPLE_GROUPS = ("S->N", "N->S")
+SLIDES_CHECK_TOL_KM = 1e-6  # recomputed hold-out example vs route_metrics_holdout.csv
+SLIDES_HAND_STEP_M = 500.0
+SLIDES_HAND_ALPHA_FREQ = 2.0
+SLIDES_HAND_ALPHA_DIR = 1.0
+# (label, freq, dir_strength s, move-vs-mean angle delta deg, direction penalty, expected cost m)
+# mean_dir = 0; penalty = s * (1 - cos(delta)) / 2, so s = 0.8 with delta = 180 gives 0.8
+SLIDES_HAND_CALC_ROWS = (
+    ("dense same direction", 0.9, 1.0, 0.0, 0.0, 600.0),
+    ("dense opposite", 0.9, 0.8, 180.0, 0.8, 1080.0),
+    ("sparse", 0.2, 0.0, 0.0, 0.0, 1300.0),
+)

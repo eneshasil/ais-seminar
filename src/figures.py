@@ -349,6 +349,10 @@ def load_route_metrics(path: Path | None = None) -> pd.DataFrame:
     return pd.read_csv(config.ROUTE_METRICS if path is None else path)
 
 
+def load_holdout_by_group(path: Path | None = None) -> pd.DataFrame:
+    return pd.read_csv(config.ROUTE_METRICS_HOLDOUT_BY_GROUP if path is None else path)
+
+
 def load_sensitivity(path: Path | None = None) -> pd.DataFrame:
     return pd.read_csv(config.SENSITIVITY_TABLE if path is None else path)
 
@@ -564,6 +568,55 @@ def fig_sensitivity(sens: pd.DataFrame, out_dir: Path) -> list[Path]:
     return _save(fig, "fig09_sensitivity", out_dir)
 
 
+def fig_holdout_groups(by_group: pd.DataFrame, out_dir: Path) -> list[Path]:
+    """Grouped bars of median Frechet distance (km) per hold-out group x method, n pairs under ticks."""
+    _apply_style()
+    plt.rcParams.update(
+        {
+            "axes.labelsize": config.HOLDOUT_FIG_AXES_FONTSIZE,
+            "xtick.labelsize": config.HOLDOUT_FIG_TICK_FONTSIZE,
+            "ytick.labelsize": config.HOLDOUT_FIG_TICK_FONTSIZE,
+            "legend.fontsize": config.HOLDOUT_FIG_TICK_FONTSIZE,
+        }
+    )
+    groups = [*config.HOLDOUT_GROUPS, config.HOLDOUT_ALL_LABEL]
+    methods = list(config.METHODS)
+    w = config.HOLDOUT_FIG_BAR_WIDTH
+    fig, ax = plt.subplots(figsize=config.HOLDOUT_FIG_SIZE_IN)
+    for j, m in enumerate(methods):
+        vals = []
+        for g in groups:
+            v = by_group.loc[(by_group["group"] == g) & (by_group["method"] == m), "frechet_km_median"]
+            vals.append(float(v.iloc[0]) if len(v) else np.nan)
+        x = np.arange(len(groups)) + (j - (len(methods) - 1) / 2) * w
+        bars = ax.bar(x, vals, w, color=config.METHOD_COLORS[m], label=config.METHOD_LABELS[m])
+        for b, v in zip(bars, vals, strict=True):
+            if not np.isnan(v):
+                ax.annotate(
+                    f"{v:.{config.FIGURES_DECIMALS}f}",
+                    (b.get_x() + b.get_width() / 2, v),
+                    textcoords="offset points",
+                    xytext=(0, 3),
+                    ha="center",
+                    fontsize=config.HOLDOUT_FIG_LABEL_FONTSIZE,
+                )
+    ticks = []
+    for g in groups:
+        n = by_group.loc[by_group["group"] == g, "n_pairs"]
+        ticks.append(f"{g}\nn={int(n.iloc[0]) if len(n) else 0}")
+    ax.set_xticks(np.arange(len(groups)))
+    ax.set_xticklabels(ticks)
+    ax.set_ylabel("Median Fréchet (km)")
+    ax.grid(axis="y", alpha=0.3)
+    ax.set_axisbelow(True)
+    top = float(np.nanmax(by_group["frechet_km_median"])) if len(by_group) else 1.0
+    ax.set_ylim(0, top * config.HOLDOUT_FIG_YHEADROOM)  # room for the legend row
+    ax.legend(loc="upper center", ncol=len(methods), frameon=False)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    _add_source_note(fig)
+    return _save(fig, config.HOLDOUT_FIG_NAME, out_dir)
+
+
 def table_summary(sog_stats: pd.DataFrame, summary: pd.DataFrame) -> pd.DataFrame:
     """One row per ship_type: n_ships, n_tracks, mean_sog_kn, mean_track_length_km.
 
@@ -627,8 +680,10 @@ def run_final(
     metrics_path: Path | None = None,
     sens_path: Path | None = None,
     points_path: Path | None = None,
+    include_holdout: bool = False,
+    holdout_path: Path | None = None,
 ) -> list[Path]:
-    """Build fig06-fig09. All paths default to config values (read at call time)."""
+    """Build fig06-fig09 (+ fig10 if include_holdout). Paths default to config values (read at call time)."""
     out_dir = config.FIGURES_DIR if out_dir is None else out_dir
     points_path = config.TRAJ_POINTS if points_path is None else points_path
     grid = load_grid_df(grid_path)
@@ -640,6 +695,8 @@ def run_final(
     paths += fig_routes_example(routes, real, out_dir, grid)
     paths += fig_metrics(load_route_metrics(metrics_path), out_dir)
     paths += fig_sensitivity(load_sensitivity(sens_path), out_dir)
+    if include_holdout:
+        paths += fig_holdout_groups(load_holdout_by_group(holdout_path), out_dir)
     return paths
 
 
@@ -648,10 +705,19 @@ def main(argv=None) -> int:
     ap.add_argument("--eda", action="store_true", help="fig01-fig05 ve tab01 uret")
     ap.add_argument("--final", action="store_true", help="fig06-fig09 uret")
     ap.add_argument("--all", action="store_true", help="--eda ve --final birlikte")
+    ap.add_argument("--holdout-fig", action="store_true", help="yalnizca fig10 (hold-out gruplari) uret")
     ap.add_argument("--out-dir", type=Path, default=None, help="sekil klasoru (varsayilan: config)")
     ap.add_argument("--table", type=Path, default=None, help="tab01 yolu (varsayilan: config)")
     args = ap.parse_args(argv)
     do_eda, do_final = args.eda or args.all, args.final or args.all
+    if args.holdout_fig and not (do_eda or do_final):
+        if not config.ROUTE_METRICS_HOLDOUT_BY_GROUP.exists():
+            print(f"Hata: {config.ROUTE_METRICS_HOLDOUT_BY_GROUP} yok (once Faz 6).", file=sys.stderr)
+            return 1
+        out_dir = config.FIGURES_DIR if args.out_dir is None else args.out_dir
+        for p in fig_holdout_groups(load_holdout_by_group(), out_dir):
+            print(p)
+        return 0
     if not (do_eda or do_final):
         ap.print_help()
         return 1
