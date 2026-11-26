@@ -133,6 +133,33 @@ SENSITIVITY_ALPHA_DIR = 0.0  # isolates the frequency effect
 ROUTE_PAIR_EDGE_DEG = 0.03  # start/end must lie this close (deg) to the bbox edge
 ROUTE_PAIR_MIN_CHORD_M = 30000.0
 ROUTE_PAIR_SEED = 42
+
+# Leakage-free, edge-grouped hold-out evaluation (train: 13-17 Oct, test: 18-19 Oct)
+HOLDOUT_TRAIN_END = "2026-10-17 23:59:59"  # tz-naive, treated as UTC
+HOLDOUT_TEST_START = "2026-10-18"
+HOLDOUT_MIN_CHORD_M = 20000.0
+HOLDOUT_N_PER_GROUP = 15
+HOLDOUT_SEED = 42
+HOLDOUT_SNAP_FLAG_M = 2000.0  # snap distance (m) above which a pair is flagged
+HOLDOUT_GROUPS = ("S->N", "N->S", "WEST")
+HOLDOUT_EDGE_GROUPS = {  # (start_edge, end_edge) -> group label; other pairs are not evaluated
+    ("S", "N"): "S->N",
+    ("N", "S"): "N->S",
+    ("N", "W"): "WEST",
+    ("W", "N"): "WEST",
+    ("S", "W"): "WEST",
+    ("W", "S"): "WEST",
+}
+HOLDOUT_BASELINE_METHOD = "astar"
+HOLDOUT_ALL_LABEL = "ALL"
+HOLDOUT_TIE_TOL_KM = 1e-9  # |frechet diff| (km) counted as a tie vs the baseline
+HOLDOUT_GRID_PATH = GRID_DIR / "grid_train.parquet"
+ROUTE_METRICS_HOLDOUT = TABLES_DIR / "route_metrics_holdout.csv"
+ROUTE_METRICS_HOLDOUT_BY_GROUP = TABLES_DIR / "route_metrics_holdout_by_group.csv"
+ROUTE_METRICS_HOLDOUT_ALL = TABLES_DIR / "route_metrics_holdout_all.csv"
+SENSITIVITY_HOLDOUT_ALPHA_DIR = (0.0, 0.5, 1.0, 2.0, 4.0)
+SENSITIVITY_HOLDOUT_ALPHA_FREQ = 2.0
+SENSITIVITY_HOLDOUT_TABLE = TABLES_DIR / "sensitivity_holdout.csv"
 FRECHET_RESAMPLE_M = 250.0
 N_EXAMPLE_ROUTES = 3
 

@@ -305,6 +305,90 @@ def _near_edge(lat: pd.Series, lon: pd.Series) -> pd.Series:
     )
 
 
+def split_trajectories(summary: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Temporal split (UTC, tz-naive) into (train, test, crossing).
+
+    train: end_time <= HOLDOUT_TRAIN_END (inclusive); test: start_time >= HOLDOUT_TEST_START
+    (inclusive). Tracks in neither (e.g. spanning the boundary, or ending a fraction of a second
+    after HOLDOUT_TRAIN_END) are returned as crossing.
+    """
+    train_mask = summary["end_time"] <= pd.Timestamp(config.HOLDOUT_TRAIN_END)
+    test_mask = summary["start_time"] >= pd.Timestamp(config.HOLDOUT_TEST_START)
+    crossing_mask = ~(train_mask | test_mask)
+    return summary[train_mask].copy(), summary[test_mask].copy(), summary[crossing_mask].copy()
+
+
+def nearest_edge(lat: pd.Series, lon: pd.Series) -> pd.Series:
+    """Label 'N'/'S'/'E'/'W' of the closest bbox edge; lat/lon in degrees (EPSG:4326).
+
+    Distances are in degrees (not metres). Only points within ROUTE_PAIR_EDGE_DEG of some edge get
+    a label, others (and NaN coordinates) get None. Exact ties resolve in N, S, E, W order.
+    """
+    dist = pd.DataFrame(
+        {
+            "N": (lat - config.LAT_MAX).abs(),
+            "S": (lat - config.LAT_MIN).abs(),
+            "E": (lon - config.LON_MAX).abs(),
+            "W": (lon - config.LON_MIN).abs(),
+        }
+    )
+    ok = dist.min(axis=1) <= config.ROUTE_PAIR_EDGE_DEG  # False for NaN
+    label = pd.Series([None] * len(lat), index=lat.index, dtype=object)
+    if ok.any():
+        label[ok] = dist[ok].idxmin(axis=1)
+    return label
+
+
+def _edge_group(start_edge: str, end_edge: str) -> str | None:
+    """Group label (one of HOLDOUT_GROUPS) for a start/end edge pair, None if not evaluated."""
+    return config.HOLDOUT_EDGE_GROUPS.get((start_edge, end_edge))
+
+
+def assign_edge_group(summary: pd.DataFrame) -> pd.DataFrame:
+    """Add start_edge, end_edge, chord_m and group; start_x/end_x/start_y/end_y are EPSG:25832 m.
+
+    chord_m is the straight start-end distance in m. Keeps rows with both edges, chord_m >=
+    HOLDOUT_MIN_CHORD_M (NaN chords dropped) and group in HOLDOUT_GROUPS (E-touching and
+    same-edge tracks dropped).
+    """
+    out = summary.copy()
+    out["start_edge"] = nearest_edge(out["start_lat"], out["start_lon"])
+    out["end_edge"] = nearest_edge(out["end_lat"], out["end_lon"])
+    out["chord_m"] = np.hypot(out["end_x"] - out["start_x"], out["end_y"] - out["start_y"])
+    out["group"] = pd.Series(
+        [
+            _edge_group(s, e) if isinstance(s, str) and isinstance(e, str) else None
+            for s, e in zip(out["start_edge"], out["end_edge"], strict=True)
+        ],
+        index=out.index,
+        dtype=object,
+    )
+    keep = out["group"].isin(config.HOLDOUT_GROUPS) & (out["chord_m"] >= config.HOLDOUT_MIN_CHORD_M)
+    return out[keep].reset_index(drop=True)
+
+
+def sample_holdout_pairs(cand: pd.DataFrame, n: int | None = None, seed: int | None = None) -> pd.DataFrame:
+    """Seeded sample of min(n, k) tracks per group (HOLDOUT_GROUPS order), sorted by group then
+    traj_id; pair_id 0..N-1 inserted as first column.
+
+    Each group uses its own rng seeded [seed, group_index], so its draw does not depend on the
+    sizes of the other groups.
+    """
+    n = config.HOLDOUT_N_PER_GROUP if n is None else n
+    seed = config.HOLDOUT_SEED if seed is None else seed
+    parts = []
+    for i, group in enumerate(config.HOLDOUT_GROUPS):
+        sub = cand[cand["group"] == group].sort_values("traj_id").reset_index(drop=True)
+        if len(sub) == 0:
+            continue
+        idx = np.random.default_rng([seed, i]).choice(len(sub), size=min(n, len(sub)), replace=False)
+        parts.append(sub.iloc[np.sort(idx)])
+    pick = pd.concat(parts) if parts else cand.iloc[0:0]
+    pick = pick.reset_index(drop=True)
+    pick.insert(0, "pair_id", np.arange(len(pick)))
+    return pick
+
+
 def select_pairs(summary: pd.DataFrame, n: int | None = None, seed: int | None = None) -> pd.DataFrame:
     """Tracks crossing the region edge to edge (chord in m), seeded sample of n, sorted by traj_id.
 
@@ -594,18 +678,281 @@ def run(
     return metrics, routes
 
 
+HOLDOUT_SUMMARY_COLS = (
+    "group",
+    "method",
+    "n_pairs",
+    "n_found",
+    "frechet_km_mean",
+    "frechet_km_median",
+    "path_km_mean",
+    "path_km_median",
+    "wins",
+    "ties",
+    "losses",
+    "wilcoxon_p",
+    "n_snap_flag",
+)
+HOLDOUT_SENS_COLS = (
+    "group",
+    "alpha_dir",
+    "n_found",
+    "frechet_km_mean",
+    "frechet_km_median",
+    "path_km_mean",
+    "path_km_median",
+)
+
+
+def _query_tracks(points_path: Path, traj_ids: list, cols: str) -> pd.DataFrame:
+    """Points of traj_ids only: ids are registered as a one-column table (no inline SQL list)."""
+    import duckdb
+
+    ids = pd.DataFrame({"traj_id": [str(t) for t in traj_ids]})
+    quoted = str(points_path).replace("'", "''")
+    con = duckdb.connect()
+    con.register("sel_ids", ids)
+    df = con.execute(
+        f"SELECT {cols} FROM read_parquet('{quoted}') "
+        "WHERE CAST(traj_id AS VARCHAR) IN (SELECT traj_id FROM sel_ids)"
+    ).df()
+    con.close()
+    return df
+
+
+def build_train_grid(points_path: Path, train_ids: list, out_path: Path) -> pd.DataFrame:
+    """Grid (GRID_COLS) built only from the points of train_ids, written to out_path (dirs created).
+
+    Memory: the DuckDB-filtered points are loaded as a DataFrame (like grid.run). points.parquet is
+    the processed track table, not raw CSV: all 1.03 M rows x 5 columns take about 53 MB in
+    pandas, the train subset less.
+    """
+    from src.grid import build_grid
+
+    points = _query_tracks(points_path, train_ids, "traj_id, timestamp, x, y, cog")
+    grid = build_grid(points)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    _write_parquet(grid, out_path)
+    print(f"Egitim gridi: {int(grid['is_water'].sum())} su hucresi -> {out_path}")
+    return grid
+
+
+def holdout_table(metrics: pd.DataFrame, pairs: pd.DataFrame) -> pd.DataFrame:
+    """Per-pair table: pair_id, group, rest of METRIC_COLS, snap_flag (max snap > HOLDOUT_SNAP_FLAG_M;
+    NaN snap distance counts as flagged)."""
+    out = metrics.merge(pairs[["pair_id", "group"]], on="pair_id", how="left")
+    worst_snap_m = out[["snap_start_m", "snap_end_m"]].astype(float).fillna(np.inf).max(axis=1)
+    out["snap_flag"] = worst_snap_m > config.HOLDOUT_SNAP_FLAG_M
+    rest = [c for c in METRIC_COLS if c != "pair_id"]
+    return out[["pair_id", "group", *rest, "snap_flag"]]
+
+
+def _wilcoxon_p(base: np.ndarray, other: np.ndarray) -> float:
+    from scipy.stats import wilcoxon
+
+    diff = base - other
+    if np.count_nonzero(diff) < 2:
+        return float("nan")
+    try:
+        return float(wilcoxon(base, other, alternative="two-sided").pvalue)
+    except ValueError:
+        return float("nan")
+
+
+def summarize_holdout(metrics: pd.DataFrame) -> pd.DataFrame:
+    """Long table per group (HOLDOUT_GROUPS + ALL) x method (METHODS order); see HOLDOUT_SUMMARY_COLS.
+
+    "ALL" here pools exactly the pairs in `metrics` (in run_holdout: the sampled pairs, 45), unlike
+    the *_all.csv table, which holds all candidates with its own pair_id numbering.
+    n_found counts found routes of the method; wins/ties/losses and wilcoxon_p use only the
+    comparable pairs (frechet_km finite for both the method and astar), so they may sum to less
+    than n_found. Tie: |diff| <= HOLDOUT_TIE_TOL_KM, while scipy's wilcoxon drops exact-zero
+    differences (zero_method default), so a near-zero non-tie still enters the test.
+    n_snap_flag counts distinct snap-flagged pairs in the group regardless of found.
+    """
+    rows = []
+    for group in (*config.HOLDOUT_GROUPS, config.HOLDOUT_ALL_LABEL):
+        g = metrics if group == config.HOLDOUT_ALL_LABEL else metrics[metrics["group"] == group]
+        n_snap = int(g.loc[g["snap_flag"].astype(bool), "pair_id"].nunique())
+        base = g[g["method"] == config.HOLDOUT_BASELINE_METHOD].set_index("pair_id")
+        for method in config.METHODS:
+            m = g[g["method"] == method]
+            row = {
+                "group": group,
+                "method": method,
+                "n_pairs": int(m["pair_id"].nunique()),
+                "n_found": int(m["found"].astype(bool).sum()),
+                "frechet_km_mean": m["frechet_km"].astype(float).mean(),
+                "frechet_km_median": m["frechet_km"].astype(float).median(),
+                "path_km_mean": m["path_km"].astype(float).mean(),
+                "path_km_median": m["path_km"].astype(float).median(),
+                "wins": np.nan,
+                "ties": np.nan,
+                "losses": np.nan,
+                "wilcoxon_p": np.nan,
+                "n_snap_flag": n_snap,
+            }
+            if method != config.HOLDOUT_BASELINE_METHOD:
+                both = pd.concat(
+                    [base["frechet_km"].rename("b"), m.set_index("pair_id")["frechet_km"].rename("o")],
+                    axis=1,
+                    join="inner",
+                ).astype(float).dropna()
+                tie = np.isclose(both["o"], both["b"], rtol=0.0, atol=config.HOLDOUT_TIE_TOL_KM)
+                row["ties"] = int(tie.sum())
+                row["wins"] = int(((both["o"] < both["b"]) & ~tie).sum())
+                row["losses"] = int(((both["o"] > both["b"]) & ~tie).sum())
+                row["wilcoxon_p"] = _wilcoxon_p(both["b"].to_numpy(), both["o"].to_numpy())
+            rows.append(row)
+    return pd.DataFrame(rows, columns=list(HOLDOUT_SUMMARY_COLS))
+
+
+def run_holdout_sensitivity(grid: GridArrays, pairs: pd.DataFrame, points: pd.DataFrame) -> pd.DataFrame:
+    """Frechet/path (km) vs alpha_dir (alpha_freq = SENSITIVITY_HOLDOUT_ALPHA_FREQ) per group + ALL."""
+    rows = []
+    for ad in config.SENSITIVITY_HOLDOUT_ALPHA_DIR:
+        m, _ = route_metrics(grid, pairs, points, {"sens": (config.SENSITIVITY_HOLDOUT_ALPHA_FREQ, ad)})
+        m = m.merge(pairs[["pair_id", "group"]], on="pair_id", how="left")
+        for group in (*config.HOLDOUT_GROUPS, config.HOLDOUT_ALL_LABEL):
+            g = m if group == config.HOLDOUT_ALL_LABEL else m[m["group"] == group]
+            rows.append(
+                {
+                    "group": group,
+                    "alpha_dir": ad,
+                    "n_found": int(g["found"].sum()),
+                    "frechet_km_mean": g["frechet_km"].mean(),
+                    "frechet_km_median": g["frechet_km"].median(),
+                    "path_km_mean": g["path_km"].mean(),
+                    "path_km_median": g["path_km"].median(),
+                }
+            )
+    return pd.DataFrame(rows, columns=list(HOLDOUT_SENS_COLS))
+
+
+def _all_candidate_pairs(cand: pd.DataFrame) -> pd.DataFrame:
+    """All candidates sorted by group order then traj_id, with pair_id 0..N-1 as first column."""
+    order = {g: i for i, g in enumerate(config.HOLDOUT_GROUPS)}
+    out = cand.assign(_g=cand["group"].map(order)).sort_values(["_g", "traj_id"]).drop(columns="_g")
+    out = out.reset_index(drop=True)
+    if "pair_id" in out.columns:
+        out = out.drop(columns="pair_id")
+    out.insert(0, "pair_id", np.arange(len(out)))
+    return out
+
+
+def _points_for(points_path: Path, pairs: pd.DataFrame) -> pd.DataFrame:
+    points = _query_tracks(points_path, pairs["traj_id"].tolist(), "traj_id, timestamp, x, y")
+    points["traj_id"] = points["traj_id"].astype(pairs["traj_id"].dtype)
+    return points
+
+
+def run_holdout(
+    summary_path: Path | None = None,
+    points_path: Path | None = None,
+    grid_out: Path | None = None,
+    out_metrics: Path | None = None,
+    out_by_group: Path | None = None,
+    out_all: Path | None = None,
+    out_sensitivity: Path | None = None,
+    skip_sensitivity: bool = False,
+) -> pd.DataFrame:
+    """Hold-out run: train-only grid, route sampled test pairs; returns the by-group table.
+
+    Two "ALL" meanings: out_by_group's ALL rows pool the sampled pairs (HOLDOUT_N_PER_GROUP per
+    group); out_all is a per-pair table of every candidate with its own pair_id numbering (group
+    order, then traj_id), not comparable by pair_id with out_metrics. Test tracks never enter the grid.
+    """
+    summary_path = summary_path or config.TRAJ_SUMMARY
+    points_path = points_path or config.TRAJ_POINTS
+    grid_out = grid_out or config.HOLDOUT_GRID_PATH
+    out_metrics = out_metrics or config.ROUTE_METRICS_HOLDOUT
+    out_by_group = out_by_group or config.ROUTE_METRICS_HOLDOUT_BY_GROUP
+    out_all = out_all or config.ROUTE_METRICS_HOLDOUT_ALL
+    out_sensitivity = out_sensitivity or config.SENSITIVITY_HOLDOUT_TABLE
+
+    summary = pd.read_parquet(summary_path)
+    train, test, crossing = split_trajectories(summary)
+    print(f"Yorunge: egitim {len(train)}, test {len(test)}, sinir kesen {len(crossing)}")
+    if len(train) == 0 or len(test) == 0:
+        raise ValueError("Egitim veya test kumesi bos; hicbir dosya yazilmadi")
+    cand = assign_edge_group(test)
+    sampled = sample_holdout_pairs(cand)
+    if len(sampled) == 0:
+        raise ValueError("Uygun test cifti bulunamadi; hicbir dosya yazilmadi")
+
+    build_train_grid(points_path, train["traj_id"].tolist(), grid_out)
+    grid = load_grid(grid_out)
+    for g in config.HOLDOUT_GROUPS:
+        print(f"  {g}: aday {int((cand['group'] == g).sum())}, ornek {int((sampled['group'] == g).sum())}")
+
+    points = _points_for(points_path, sampled)
+    metrics, _ = route_metrics(grid, sampled, points)
+    table = holdout_table(metrics, sampled)
+    by_group = summarize_holdout(table)
+    _write_csv(table, out_metrics)
+    _write_csv(by_group, out_by_group)
+
+    all_pairs = _all_candidate_pairs(cand)
+    all_metrics, _ = route_metrics(grid, all_pairs, _points_for(points_path, all_pairs))
+    all_table = holdout_table(all_metrics, all_pairs)
+    _write_csv(all_table, out_all)
+    print(f"Tum adaylar ({len(all_pairs)} cift), medyan Frechet (km):")
+    med = all_table.groupby(["group", "method"], sort=False)["frechet_km"].median()
+    for (g, meth), v in med.items():
+        print(f"  {g:>5} {meth:<15} {v:.2f}")
+
+    if not skip_sensitivity:
+        _write_csv(run_holdout_sensitivity(grid, sampled, points), out_sensitivity)
+
+    one = table.drop_duplicates("pair_id")
+    for g in config.HOLDOUT_GROUPS:
+        print(f"  {g}: snap_flag {int(one.loc[one['group'] == g, 'snap_flag'].sum())}")
+    for _, r in by_group.iterrows():
+        p = "-" if pd.isna(r["wilcoxon_p"]) else f"{r['wilcoxon_p']:.4f}"
+        print(
+            f"  {r['group']:>5} {r['method']:<15} bulunan {r['n_found']}/{r['n_pairs']}, "
+            f"Frechet ort. {r['frechet_km_mean']:.2f} / med. {r['frechet_km_median']:.2f} km, "
+            f"wilcoxon p = {p}"
+        )
+    return by_group
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Phase 4: plain vs traffic-aware A* routes")
     parser.add_argument("--grid", type=Path, default=None)
     parser.add_argument("--summary", type=Path, default=None)
     parser.add_argument("--points", type=Path, default=None)
     parser.add_argument("--out-routes", type=Path, default=None)
-    parser.add_argument("--out-metrics", type=Path, default=None)
+    parser.add_argument(
+        "--out-metrics", type=Path, default=None, help="per-pair metrics CSV (--holdout: sampled test pairs)"
+    )
     parser.add_argument("--out-summary", type=Path, default=None)
-    parser.add_argument("--out-sensitivity", type=Path, default=None)
+    parser.add_argument(
+        "--out-sensitivity", type=Path, default=None, help="sensitivity CSV (--holdout: alpha_dir sweep)"
+    )
     parser.add_argument("--skip-sensitivity", action="store_true")
+    parser.add_argument("--holdout", action="store_true", help="leakage-free hold-out evaluation")
+    parser.add_argument("--out-grid", type=Path, default=None, help="--holdout: train grid output")
+    parser.add_argument("--out-by-group", type=Path, default=None, help="--holdout: by-group summary CSV")
+    parser.add_argument("--out-all", type=Path, default=None, help="--holdout: all-candidates CSV")
     args = parser.parse_args(argv)
+    if args.holdout:
+        for flag in ("grid", "out_routes", "out_summary"):
+            if getattr(args, flag) is not None:
+                parser.error(f"--{flag.replace('_', '-')} cannot be used with --holdout (see --out-grid)")
     try:
+        if args.holdout:
+            run_holdout(
+                args.summary,
+                args.points,
+                args.out_grid,
+                args.out_metrics,
+                args.out_by_group,
+                args.out_all,
+                args.out_sensitivity,
+                args.skip_sensitivity,
+            )
+            return 0
         run(
             args.grid,
             args.summary,

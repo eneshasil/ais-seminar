@@ -535,3 +535,368 @@ def test_main_with_tmp_paths(tmp_path, monkeypatch):
     assert route.main(args) == 0
     assert all(o.exists() for o in outs.values())
     assert not (tmp_path / "sens.csv").exists()
+
+
+# --- hold-out split / edge groups ---
+_MID_LAT = (config.LAT_MIN + config.LAT_MAX) / 2
+_MID_LON = (config.LON_MIN + config.LON_MAX) / 2
+_EDGE_PT = {
+    "N": (config.LAT_MAX, _MID_LON),
+    "S": (config.LAT_MIN, _MID_LON),
+    "W": (_MID_LAT, config.LON_MIN),
+    "E": (_MID_LAT, config.LON_MAX),
+}
+
+
+def _hold_row(tid, s_edge, e_edge, chord_m=50000.0, start="2026-10-18 01:00", end="2026-10-18 02:00"):
+    slat, slon = _EDGE_PT[s_edge]
+    elat, elon = _EDGE_PT[e_edge]
+    return {
+        "traj_id": tid,
+        "start_time": pd.Timestamp(start),
+        "end_time": pd.Timestamp(end),
+        "start_lat": slat,
+        "start_lon": slon,
+        "end_lat": elat,
+        "end_lon": elon,
+        "start_x": 0.0,
+        "start_y": 0.0,
+        "end_x": chord_m,
+        "end_y": 0.0,
+    }
+
+
+def test_split_trajectories_disjoint_and_crossing():
+    s = pd.DataFrame(
+        [
+            _hold_row("tr", "S", "N", start="2026-10-16 10:00", end="2026-10-16 12:00"),
+            _hold_row("te", "S", "N", start="2026-10-18 10:00", end="2026-10-18 12:00"),
+            _hold_row("cr", "S", "N", start="2026-10-17 23:00", end="2026-10-18 01:00"),
+        ]
+    )
+    train, test, crossing = route.split_trajectories(s)
+    assert set(train["traj_id"]) == {"tr"}
+    assert set(test["traj_id"]) == {"te"}
+    assert set(crossing["traj_id"]) == {"cr"}
+    assert set(train["traj_id"]).isdisjoint(test["traj_id"])
+    assert (train["end_time"] < pd.Timestamp("2026-10-18")).all()
+
+
+def test_nearest_edge_labels():
+    pts = [_EDGE_PT[k] for k in "NSEW"] + [(_MID_LAT, _MID_LON)]
+    got = route.nearest_edge(pd.Series([p[0] for p in pts]), pd.Series([p[1] for p in pts]))
+    assert list(got.iloc[:4]) == ["N", "S", "E", "W"]
+    assert got.iloc[4] is None
+
+
+def test_assign_edge_group_filters():
+    rows = [
+        _hold_row("a", "S", "N"),
+        _hold_row("b", "N", "S"),
+        _hold_row("w1", "N", "W"),
+        _hold_row("w2", "W", "N"),
+        _hold_row("w3", "S", "W"),
+        _hold_row("w4", "W", "S"),
+        _hold_row("e", "S", "E"),
+        _hold_row("same", "N", "N"),
+        _hold_row("short", "S", "N", chord_m=1000.0),
+    ]
+    out = route.assign_edge_group(pd.DataFrame(rows)).set_index("traj_id")
+    assert set(out.index) == {"a", "b", "w1", "w2", "w3", "w4"}
+    assert out.loc["a", "group"] == "S->N"
+    assert out.loc["b", "group"] == "N->S"
+    assert all(out.loc[k, "group"] == "WEST" for k in ["w1", "w2", "w3", "w4"])
+    assert out.loc["a", "chord_m"] == pytest.approx(50000.0)
+
+
+def test_sample_holdout_pairs():
+    cand = pd.DataFrame(
+        {
+            "traj_id": ["t9", "t1", "t5", "t3", "t2"],
+            "group": ["S->N", "S->N", "S->N", "WEST", "WEST"],
+        }
+    )
+    a = route.sample_holdout_pairs(cand, n=2, seed=1)
+    b = route.sample_holdout_pairs(cand, n=2, seed=1)
+    pd.testing.assert_frame_equal(a, b)
+    assert a.columns[0] == "pair_id"
+    assert a["traj_id"].is_unique
+    assert list(a["pair_id"]) == list(range(len(a)))
+    assert a["group"].value_counts().to_dict() == {"S->N": 2, "WEST": 2}
+    order = {g: i for i, g in enumerate(config.HOLDOUT_GROUPS)}
+    keys = list(zip(a["group"].map(order), a["traj_id"], strict=True))
+    assert keys == sorted(keys)
+    one = route.sample_holdout_pairs(cand[cand["group"] != "WEST"], n=5, seed=1)
+    assert len(one) == 3
+    eq = route.sample_holdout_pairs(cand, n=3, seed=1)  # n == k for S->N
+    assert (eq["group"] == "S->N").sum() == 3
+    c = route.sample_holdout_pairs(cand.iloc[:0], n=2, seed=1)
+    assert len(c) == 0
+
+
+def test_nearest_edge_nan_corner_tie(monkeypatch):
+    monkeypatch.setattr(config, "LAT_MIN", 50.0)  # exactly representable values: exact tie
+    monkeypatch.setattr(config, "LAT_MAX", 60.0)
+    monkeypatch.setattr(config, "LON_MIN", 8.0)
+    monkeypatch.setattr(config, "LON_MAX", 18.0)
+    nan = float("nan")
+    lat = pd.Series([nan, 50.01, 50.015625, 55.0])
+    lon = pd.Series([nan, 8.02, 8.015625, nan])
+    got = route.nearest_edge(lat, lon)
+    assert got.iloc[0] is None
+    assert got.iloc[1] == "S"  # 0.01 from S beats 0.02 from W
+    assert got.iloc[2] == "S"  # exact tie: N, S, E, W order -> S before W
+    assert got.iloc[3] is None
+    empty = route.nearest_edge(pd.Series([], dtype=float), pd.Series([], dtype=float))
+    assert len(empty) == 0
+
+
+def test_split_trajectories_boundaries():
+    rows = [
+        _hold_row("end_eq", "S", "N", start="2026-10-17 20:00", end=config.HOLDOUT_TRAIN_END),
+        _hold_row("start_eq", "S", "N", start=config.HOLDOUT_TEST_START, end="2026-10-18 01:00"),
+        _hold_row("just_after", "S", "N", start="2026-10-17 20:00", end="2026-10-17 23:59:59.5"),
+        _hold_row("two_day", "S", "N", start="2026-10-18", end="2026-10-19"),
+    ]
+    s = pd.DataFrame(rows)
+    train, test, crossing = route.split_trajectories(s)
+    assert set(train["traj_id"]) == {"end_eq"}
+    assert set(test["traj_id"]) == {"start_eq", "two_day"}
+    assert set(crossing["traj_id"]) == {"just_after"}
+    all_ids = list(train["traj_id"]) + list(test["traj_id"]) + list(crossing["traj_id"])
+    assert len(all_ids) == len(s) and len(set(all_ids)) == len(s)
+    e_train, e_test, e_cross = route.split_trajectories(s.iloc[:0])
+    assert len(e_train) == len(e_test) == len(e_cross) == 0
+
+
+def test_assign_edge_group_empty_and_chord_boundary():
+    rows = [
+        _hold_row("exact", "S", "N", chord_m=config.HOLDOUT_MIN_CHORD_M),
+        _hold_row("nan_chord", "S", "N", chord_m=float("nan")),
+    ]
+    out = route.assign_edge_group(pd.DataFrame(rows))
+    assert list(out["traj_id"]) == ["exact"]
+    empty = route.assign_edge_group(pd.DataFrame(rows).iloc[:0])
+    assert len(empty) == 0
+    assert "group" in empty.columns
+
+
+def test_sample_holdout_group_independent_of_other_groups():
+    cand = pd.DataFrame({"traj_id": [f"a{i}" for i in range(10)], "group": "S->N"})
+    other = pd.DataFrame({"traj_id": [f"w{i}" for i in range(7)], "group": "WEST"})
+    a = route.sample_holdout_pairs(cand, n=3, seed=5)
+    b = route.sample_holdout_pairs(pd.concat([cand, other]), n=3, seed=5)
+    assert list(a["traj_id"]) == list(b[b["group"] == "S->N"]["traj_id"])
+
+
+# --- hold-out summary / table / train grid ---
+def _hmetrics(rows):
+    """rows: (pair_id, group, {method: frechet}, snap_start, snap_end)."""
+    out = []
+    for pid, group, fr, ss, se in rows:
+        for method, (af, ad) in config.METHODS.items():
+            f = fr[method]
+            out.append(
+                {
+                    "pair_id": pid, "traj_id": f"t{pid}", "method": method, "alpha_freq": af,
+                    "alpha_dir": ad, "found": not np.isnan(f), "path_km": 10.0 + f,
+                    "frechet_km": f, "snap_start_m": ss, "snap_end_m": se,
+                    "group": group,
+                }
+            )  # fmt: skip
+    df = pd.DataFrame(out)
+    df["snap_flag"] = df[["snap_start_m", "snap_end_m"]].max(axis=1) > config.HOLDOUT_SNAP_FLAG_M
+    return df
+
+
+def test_summarize_holdout_counts_and_all_row():
+    m = _hmetrics(
+        [
+            (0, "S->N", {"astar": 4.0, "astar_freq": 3.0, "astar_freq_dir": 4.0}, 0.0, 0.0),
+            (1, "S->N", {"astar": 4.0, "astar_freq": 5.0, "astar_freq_dir": 2.0}, 0.0, 3000.0),
+            (2, "S->N", {"astar": 6.0, "astar_freq": 5.0, "astar_freq_dir": 1.0}, 0.0, 0.0),
+            (3, "WEST", {"astar": 2.0, "astar_freq": np.nan, "astar_freq_dir": 1.0}, 0.0, 0.0),
+        ]
+    )
+    s = route.summarize_holdout(m)
+    assert list(s.columns) == list(route.HOLDOUT_SUMMARY_COLS)
+    assert len(s) == 12
+    assert list(s["group"].unique()) == [*config.HOLDOUT_GROUPS, "ALL"]
+    r = s.set_index(["group", "method"])
+    base = r.loc[("S->N", "astar")]
+    assert np.isnan(base["wins"]) and np.isnan(base["wilcoxon_p"])
+    f = r.loc[("S->N", "astar_freq")]
+    assert (f["wins"], f["ties"], f["losses"]) == (2, 0, 1)
+    d = r.loc[("S->N", "astar_freq_dir")]
+    assert (d["wins"], d["ties"], d["losses"]) == (2, 1, 0)
+    assert f["frechet_km_mean"] == pytest.approx(13 / 3)
+    assert f["frechet_km_median"] == pytest.approx(5.0)
+    assert f["n_pairs"] == 3 and f["n_snap_flag"] == 1
+    assert r.loc[("S->N", "astar"), "n_snap_flag"] == 1
+    assert r.loc[("N->S", "astar"), "n_pairs"] == 0
+    # WEST: astar_freq not found -> excluded from comparison
+    w = r.loc[("WEST", "astar_freq")]
+    assert w["n_found"] == 0 and w["wins"] + w["ties"] + w["losses"] == 0
+    a = r.loc[("ALL", "astar_freq_dir")]
+    assert a["n_pairs"] == 4 and (a["wins"], a["ties"], a["losses"]) == (3, 1, 0)
+    assert r.loc[("ALL", "astar"), "n_snap_flag"] == 1
+
+
+def test_summarize_holdout_wilcoxon():
+    n = 8
+    fr = [{"astar": 5.0 + i, "astar_freq": 4.0 + i * 0.9, "astar_freq_dir": 5.0 + i} for i in range(n)]
+    m = _hmetrics([(i, "S->N", fr[i], 0.0, 0.0) for i in range(n)])
+    r = route.summarize_holdout(m).set_index(["group", "method"])
+    p = r.loc[("S->N", "astar_freq"), "wilcoxon_p"]
+    assert 0.0 < p < 0.05
+    assert np.isnan(r.loc[("S->N", "astar_freq_dir"), "wilcoxon_p"])  # all differences zero
+    assert r.loc[("S->N", "astar_freq_dir"), "ties"] == n
+    assert np.isnan(r.loc[("WEST", "astar_freq"), "wilcoxon_p"])  # empty group
+
+
+def test_holdout_table_snap_flag_boundary():
+    thr = config.HOLDOUT_SNAP_FLAG_M
+    metrics = pd.DataFrame(
+        {
+            "pair_id": [0, 1, 2],
+            "traj_id": ["a", "b", "c"],
+            "method": "astar",
+            "snap_start_m": [thr, thr + 1.0, 0.0],
+            "snap_end_m": [0.0, 0.0, thr + 0.5],
+        }
+    )
+    for c in route.METRIC_COLS:
+        if c not in metrics.columns:
+            metrics[c] = 0.0
+    pairs = pd.DataFrame({"pair_id": [0, 1, 2], "group": ["S->N", "WEST", "N->S"]})
+    t = route.holdout_table(metrics, pairs)
+    assert list(t["snap_flag"]) == [False, True, True]
+    assert list(t.columns[:2]) == ["pair_id", "group"] and t.columns[-1] == "snap_flag"
+    assert list(t.columns[2:-1]) == [c for c in route.METRIC_COLS if c != "pair_id"]
+    assert list(t["group"]) == ["S->N", "WEST", "N->S"]
+
+
+def test_build_train_grid_ignores_non_train(tmp_path):
+    from src import grid as grid_mod
+
+    x0, y0, _, _ = grid_mod.grid_extent_m()
+
+    def pts(tid, dx):
+        return pd.DataFrame(
+            {
+                "traj_id": tid,
+                "timestamp": pd.Timestamp("2026-10-13") + pd.to_timedelta(np.arange(20), unit="min"),
+                "x": x0 + 5000.0 + dx + np.arange(20) * 100.0,
+                "y": y0 + 5000.0,
+                "cog": 90.0,
+            }
+        )
+
+    allp = pd.concat([pts("train", 0.0), pts("other", 20000.0)], ignore_index=True)
+    _write_parquet(allp, tmp_path / "p.parquet")
+    out = tmp_path / "sub" / "g.parquet"
+    g = route.build_train_grid(tmp_path / "p.parquet", ["train"], out)
+    assert out.exists()
+    ref = grid_mod.build_grid(pts("train", 0.0))
+    pd.testing.assert_frame_equal(g.reset_index(drop=True), ref.reset_index(drop=True))
+    both = grid_mod.build_grid(allp)
+    assert both["freq"].sum() > g["freq"].sum()
+
+
+def test_all_candidate_pairs_order():
+    cand = pd.DataFrame(
+        {"traj_id": ["b", "a", "c", "z"], "group": ["WEST", "N->S", "S->N", "S->N"], "pair_id": 9}
+    )
+    a = route._all_candidate_pairs(cand)
+    assert list(a["traj_id"]) == ["c", "z", "a", "b"]
+    assert list(a["pair_id"]) == [0, 1, 2, 3]
+
+
+def test_run_holdout_value_error_returns_1(tmp_path, capsys):
+    summ = pd.DataFrame([_hold_row("te", "S", "N")])  # no train tracks
+    _write_parquet(summ, tmp_path / "s.parquet")
+    args = ["--holdout", "--summary", str(tmp_path / "s.parquet"), "--points", str(tmp_path / "p.parquet")]
+    args += ["--out-grid", str(tmp_path / "g.parquet")]
+    assert route.main(args) == 1
+    assert "HATA" in capsys.readouterr().out
+    assert not (tmp_path / "g.parquet").exists()
+
+
+def test_holdout_rejects_grid_flags(tmp_path):
+    for flag in ("--grid", "--out-routes", "--out-summary"):
+        with pytest.raises(SystemExit):
+            route.main(["--holdout", flag, str(tmp_path / "x")])
+
+
+def test_holdout_table_nan_snap_flagged():
+    metrics = pd.DataFrame(
+        {"pair_id": [0, 1], "traj_id": ["a", "b"], "method": "astar",
+         "snap_start_m": [np.nan, 1.0], "snap_end_m": [np.nan, 5.0]}
+    )  # fmt: skip
+    for c in route.METRIC_COLS:
+        if c not in metrics.columns:
+            metrics[c] = 0.0
+    pairs = pd.DataFrame({"pair_id": [0, 1], "group": ["S->N", "S->N"]})
+    assert list(route.holdout_table(metrics, pairs)["snap_flag"]) == [True, False]
+
+
+def test_edge_groups_config_consistent():
+    assert set(config.HOLDOUT_EDGE_GROUPS.values()) == set(config.HOLDOUT_GROUPS)
+    assert route._edge_group("S", "N") == "S->N" and route._edge_group("E", "N") is None
+
+
+def test_run_holdout_sensitivity_shape():
+    g = _grid(8, 40)
+    pairs, points = _pairs_points([((250.0, 2000.0), (19750.0, 2000.0))])
+    pairs["group"] = "S->N"
+    s = route.run_holdout_sensitivity(g, pairs, points)
+    assert list(s.columns) == list(route.HOLDOUT_SENS_COLS)
+    n_alpha = len(config.SENSITIVITY_HOLDOUT_ALPHA_DIR)
+    assert len(s) == n_alpha * (len(config.HOLDOUT_GROUPS) + 1)
+    assert list(s["group"].unique()) == [*config.HOLDOUT_GROUPS, config.HOLDOUT_ALL_LABEL]
+    assert (s[s["group"] == "S->N"]["n_found"] == 1).all()
+    assert (s[s["group"] == "WEST"]["n_found"] == 0).all()
+
+
+def test_run_holdout_end_to_end(tmp_path, monkeypatch):
+    from src import grid as grid_mod
+
+    monkeypatch.setattr(config, "HOLDOUT_MIN_CHORD_M", 10000.0)
+    x0, y0, _, _ = grid_mod.grid_extent_m()
+
+    def pts(tid, day):
+        return pd.DataFrame(
+            {
+                "traj_id": tid,
+                "timestamp": pd.Timestamp(day) + pd.to_timedelta(np.arange(30), unit="min"),
+                "x": x0 + 5000.0 + np.arange(30) * 500.0,
+                "y": y0 + 5000.0,
+                "cog": 90.0,
+            }
+        )
+
+    D1, D2 = "2026-10-14", "2026-10-18"
+    rows = [
+        _hold_row("tr", "S", "N", start="2026-10-14 01:00", end="2026-10-14 02:00"),
+        _hold_row("tr2", "S", "N", start="2026-10-14 01:00", end="2026-10-14 02:00"),
+        _hold_row("te1", "S", "N"),
+        _hold_row("te2", "N", "S"),
+    ]
+    for r in rows:
+        r.update(start_x=x0 + 5000.0, start_y=y0 + 5000.0, end_x=x0 + 19500.0, end_y=y0 + 5000.0)
+        r["length_km"] = 15.0
+    _write_parquet(pd.DataFrame(rows), tmp_path / "s.parquet")
+    _write_parquet(
+        pd.concat([pts(i, d) for i, d in [("tr", D1), ("tr2", D1), ("te1", D2), ("te2", D2)]]),
+        tmp_path / "p.parquet",
+    )
+    outs = {k: tmp_path / f"{k}.csv" for k in ("m", "g", "a", "s")}
+    by_group = route.run_holdout(
+        tmp_path / "s.parquet", tmp_path / "p.parquet", tmp_path / "grid.parquet",
+        outs["m"], outs["g"], outs["a"], outs["s"],
+    )  # fmt: skip
+    assert all(o.exists() for o in outs.values()) and (tmp_path / "grid.parquet").exists()
+    assert list(by_group.columns) == list(route.HOLDOUT_SUMMARY_COLS)
+    per_pair = pd.read_csv(outs["m"])
+    assert set(per_pair["traj_id"]) == {"te1", "te2"} and "snap_flag" in per_pair.columns
+    assert len(pd.read_csv(outs["a"])) == 2 * len(config.METHODS)

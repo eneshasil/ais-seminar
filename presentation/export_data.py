@@ -116,7 +116,80 @@ hourly = figures.hourly_grid(
     pd.date_range(config.START_DATE, config.END_DATE),
 )
 
+# --- leakage-free hold-out (optional: skipped when CSVs do not exist yet) ---
+METHODS = ("astar", "astar_freq", "astar_freq_dir")
+GROUPS = (*config.HOLDOUT_GROUPS, "ALL")
+
+
+def _long_summary(df):
+    """Per group (+ALL) x method mean/median Frechet and path length (km) from per-pair rows."""
+    rows = []
+    for grp in GROUPS:
+        sub = df if grp == "ALL" else df[df["group"] == grp]
+        for meth in METHODS:
+            f = sub[(sub["method"] == meth) & (sub["found"].astype(bool))]
+            rows.append(
+                {
+                    "group": grp,
+                    "n_pairs": int(sub["pair_id"].nunique()),
+                    "method": meth,
+                    "n_found": int(len(f)),
+                    "frechet_km_mean": float(f["frechet_km"].mean()) if len(f) else None,
+                    "frechet_km_median": float(f["frechet_km"].median()) if len(f) else None,
+                    "path_km_mean": float(f["path_km"].mean()) if len(f) else None,
+                    "path_km_median": float(f["path_km"].median()) if len(f) else None,
+                }
+            )
+    return rows
+
+
+def _records(df):
+    """Round to 3 decimals except p-values (3 significant digits, so 1.5e-8 survives)."""
+    df = df.copy()
+    for c in df.columns:
+        if c == "wilcoxon_p":
+            df[c] = df[c].map(lambda v: float(f"{v:.3g}") if pd.notna(v) else v)
+        elif df[c].dtype.kind == "f":
+            df[c] = df[c].round(3)
+    return json.loads(df.to_json(orient="records"))
+
+
+holdout = {}
+_by_group, _all, _sens, _pairs = (
+    config.ROUTE_METRICS_HOLDOUT_BY_GROUP,
+    config.ROUTE_METRICS_HOLDOUT_ALL,
+    config.SENSITIVITY_HOLDOUT_TABLE,
+    config.ROUTE_METRICS_HOLDOUT,
+)
+if _by_group.exists():
+    holdout["holdout_by_group"] = _records(pd.read_csv(_by_group))
+else:
+    print(f"WARNING: {_by_group} missing, skipping holdout_by_group")
+if _all.exists():
+    _all_df = pd.read_csv(_all)
+    holdout["holdout_all_by_group"] = _records(pd.DataFrame(_long_summary(_all_df)))
+    holdout["holdout_all_pairs"] = int(_all_df["pair_id"].nunique())
+    if config.HOLDOUT_GRID_PATH.exists():
+        _gt = pd.read_parquet(config.HOLDOUT_GRID_PATH, columns=["is_water"])
+        holdout["water_cells_train"] = int(_gt["is_water"].sum())
+        holdout["water_cells_full"] = len(grid["w_idx"])
+else:
+    print(f"WARNING: {_all} missing, skipping holdout_all_by_group")
+if _sens.exists():
+    holdout["holdout_sens"] = _records(pd.read_csv(_sens))
+else:
+    print(f"WARNING: {_sens} missing, skipping holdout_sens")
+if _pairs.exists():
+    _p = pd.read_csv(_pairs)
+    holdout["holdout_counts"] = {
+        "n_pairs": int(_p["pair_id"].nunique()),
+        "per_group": {g: int(_p[_p["group"] == g]["pair_id"].nunique()) for g in config.HOLDOUT_GROUPS},
+    }
+else:
+    print(f"WARNING: {_pairs} missing, skipping holdout_counts")
+
 out = {
+    **holdout,
     "grid": grid,
     "tracks": tracks,
     "t0": t_min,

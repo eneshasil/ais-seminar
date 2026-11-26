@@ -26,6 +26,8 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pyproj", version = "3.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "pyproj", version = "3.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "shapely" },
     { name = "similaritymeasures" },
 ]
@@ -44,6 +46,7 @@ requires-dist = [
     { name = "pandas", specifier = ">=3.0.6" },
     { name = "pyarrow", specifier = ">=26.0.0" },
     { name = "pyproj", specifier = ">=3.7.2" },
+    { name = "scipy", specifier = ">=1.17.1" },
     { name = "shapely", specifier = ">=2.2.0" },
     { name = "similaritymeasures", specifier = ">=1.5.0" },
 ]
