@@ -12,3 +12,11 @@ outputs/*.mp4
 outputs/slides_v2.*
 .env
 *.log
+# local-only: AI assistant config and the older scroll deck
+CLAUDE.md
+.claude/
+outputs/presentation.html
+presentation/build.py
+presentation/deck.html
+presentation/deck.css
+presentation/deck.js

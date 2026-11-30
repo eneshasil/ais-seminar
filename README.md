@@ -250,16 +250,14 @@ graphics on).
 
 Vendored in `presentation/vendor/` (both MIT): reveal.js 5.2.1 and KaTeX 0.16.22.
 
-An older scroll-driven deck (`outputs/presentation.html`, live A* in the browser) is still built by
-`python3 presentation/build.py`; `node presentation/verify.js "$PWD/presentation"` checks its JS A*,
-Fréchet and DP against Python.
+`node presentation/verify.js "$PWD/presentation"` checks the JavaScript A*, Fréchet and DP used by the
+animations against the Python results.
 
 ## Repository layout
 
 ```
 ais-seminar/
 ├── README.md, PROGRESS.md, SEMINER_PLAN.md   # docs, phase log, original plan
-├── CLAUDE.md, .claude/                       # AI-assistant instructions, agents, hooks
 ├── pyproject.toml, uv.lock                   # dependencies (uv)
 ├── src/
 │   ├── config.py        # all constants: dates, bbox, paths, thresholds, methods
@@ -273,8 +271,7 @@ ais-seminar/
 ├── outputs/
 │   ├── figures/         # SVG figures (PNGs gitignored)
 │   ├── tables/          # CSV results
-│   ├── slides.html      # built seminar deck
-│   └── presentation.html  # older scroll deck
+│   └── slides.html      # built seminar deck
 └── data/                # gitignored: raw/, clean/, trajectories/, grid/
 ```
 
@@ -306,10 +303,10 @@ Danish public data. The raw AIS data (daily files from aisdata.ais.dk) is not st
 
 ## AI assistance
 
-The project was developed with AI coding assistance (Claude Code); the agent definitions, hooks and the
-phase-check skill are in `.claude/`. Code changes went through a separate reviewer agent, data-generating
-steps were checked by a data-quality agent with independent recounts, and the orchestrating session re-ran
-the tests and pipeline steps itself rather than trusting agent reports (see [PROGRESS.md](PROGRESS.md)).
+The project was developed with AI coding assistance (Claude Code). Code changes went through a separate
+reviewer agent, data-generating steps were checked by a data-quality agent with independent recounts, and
+the tests and pipeline steps were re-run directly rather than trusting agent reports (see
+[PROGRESS.md](PROGRESS.md)).
 
 ## License
 
