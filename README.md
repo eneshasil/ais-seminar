@@ -23,8 +23,7 @@ gerçeğe yaklaşır, medyan yol uzunluğu ise yalnızca %1,2 artar. Sıklık te
 tek bölgeyle sınırlıdır.
 
 This is a master's seminar project (YTU, Veri Bilimi ve Büyük Veri, VBL5001 Seminer) by Abdullah Enes
-Haşıl. Original plan: [SEMINER_PLAN.md](SEMINER_PLAN.md) (historical). Phase log:
-[PROGRESS.md](PROGRESS.md).
+Haşıl.
 
 ## What is and is not new
 
@@ -257,7 +256,7 @@ animations against the Python results.
 
 ```
 ais-seminar/
-├── README.md, PROGRESS.md, SEMINER_PLAN.md   # docs, phase log, original plan
+├── README.md, LICENSE
 ├── pyproject.toml, uv.lock                   # dependencies (uv)
 ├── src/
 │   ├── config.py        # all constants: dates, bbox, paths, thresholds, methods
@@ -305,8 +304,7 @@ Danish public data. The raw AIS data (daily files from aisdata.ais.dk) is not st
 
 The project was developed with AI coding assistance (Claude Code). Code changes went through a separate
 reviewer agent, data-generating steps were checked by a data-quality agent with independent recounts, and
-the tests and pipeline steps were re-run directly rather than trusting agent reports (see
-[PROGRESS.md](PROGRESS.md)).
+the tests and pipeline steps were re-run directly rather than trusting agent reports.
 
 ## License
 
