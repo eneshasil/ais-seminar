@@ -9,3 +9,6 @@ presentation/data.json
 presentation/shots/
 outputs/slides.pdf
 outputs/*.mp4
+outputs/slides_v2.*
+.env
+*.log

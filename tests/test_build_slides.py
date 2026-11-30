@@ -188,3 +188,21 @@ def test_all_data_num_paths_resolve(tmp_path):
     )
     out = subprocess.run(["node", str(script)], capture_output=True, text=True, check=True).stdout
     assert json.loads(out) == []
+
+
+def test_deck_structure_matches_current_slides():
+    """slides.html has the current section ids (dividers, s-frechet) and no removed appendix slides."""
+    html = (ROOT / "presentation/slides.html").read_text()
+    ids = re.findall(r'<section id="([^"]+)"', html)
+    assert len(ids) == len(set(ids))
+    for sid in ("s-title", "d-giris", "d-lit", "d-metod", "d-bulgu", "d-sonuc", "s-funnel", "s-cost",
+                "anim-astar", "s-frechet", "s-split", "anim-routes", "s-result", "s-freq", "s-sens",
+                "s-concl", "s-limits", "s-refs", "s-thanks"):
+        assert sid in ids, sid
+    for gone in ("s-appendix", "a-leak", "a-water", "a-frechet"):
+        assert gone not in ids, gone
+    assert not hasattr(bs, "FUNNEL_FIG")
+    for sid in ("s-contrib", "s-thanks"):
+        section = html[html.index(f'<section id="{sid}"'):]
+        section = section[: section.index("</section>")]
+        assert 'href="https://github.com/eneshasil/ais-seminar"' in section, sid

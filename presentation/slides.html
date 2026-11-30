@@ -17,7 +17,8 @@
   <h1>Gemiler en kısa yoldan gitmez: AIS trafiğiyle trafik-farkında A*</h1>
   <p class="sub">Tarihsel AIS verisinden öğrenilen trafik gridiyle rota planlama</p>
   <p class="who">Abdullah Enes Haşıl</p>
-  <p class="meta">Seminer · 30 Kasım 2026</p>
+  <p class="meta">Veri Bilimi ve Büyük Veri</p>
+  <p class="meta">VBL5001 - Seminer · 30 Kasım 2026</p>
   <p class="meta">Bölge: Büyük Belt (Storebælt), Danimarka ·
     <span data-num="cfg:LAT_MIN" data-fmt="d2"></span>–<span data-num="cfg:LAT_MAX" data-fmt="d2"></span>° K,
     <span data-num="cfg:LON_MIN" data-fmt="d2"></span>–<span data-num="cfg:LON_MAX" data-fmt="d2"></span>° D ·
@@ -38,7 +39,7 @@
       <li><b>Literatür ve katkı</b><span>mevcut çalışmalar, araştırma sorusu, katkılar</span></li>
       <li><b>Metodoloji</b><span>veri hattı, grid, maliyet fonksiyonu, A*, değerlendirme</span></li>
       <li><b>Bulgular</b><span>rotalar, ana sonuç, yalnız sıklık, duyarlılık</span></li>
-      <li><b>Sonuç</b><span>çıkarımlar, sınırlar, sonraki adım</span></li>
+      <li><b>Sonuç</b><span>çıkarımlar, sınırlar</span></li>
     </ol>
   </div>
   <aside class="notes">
@@ -48,6 +49,19 @@
   </aside>
 </section>
 
+<!-- -->
+<section id="d-giris" data-section="Giriş" class="divider">
+  <div class="div-num">1</div>
+  <div class="div-main">
+    <h2>Giriş</h2>
+    <ul class="div-list">
+      <li>Problem: en kısa rota neden gerçek rotaya benzemiyor</li>
+      <li>AIS verisi: gemiler neyi, ne sıklıkla yayınlar</li>
+      <li>Bölge ve dönem: Büyük Belt, <span data-num="day:n_days" data-fmt="int"></span> gün</li>
+    </ul>
+  </div>
+  <aside class="notes">(~10 sn) Birinci bölüm giriş: önce problemi, sonra kullandığımız AIS verisini anlatacağım.</aside>
+</section>
 <!-- -->
 <section id="s-problem" data-section="Giriş">
   <h2>En kısa rota, kaptanın rotası değil</h2>
@@ -97,6 +111,19 @@
 </section>
 
 <!-- -->
+<section id="d-lit" data-section="Literatür ve katkı" class="divider">
+  <div class="div-num">2</div>
+  <div class="div-main">
+    <h2>Literatür ve katkı</h2>
+    <ul class="div-list">
+      <li>AIS tabanlı rota planlamada dört güncel çalışma</li>
+      <li>Araştırma sorusu ve hipotez</li>
+      <li>Bu çalışmanın dört katkısı</li>
+    </ul>
+  </div>
+  <aside class="notes">(~10 sn) İkinci bölüm: mevcut çalışmalar, araştırma sorumuz ve katkılarımız.</aside>
+</section>
+<!-- -->
 <section id="s-lit" data-section="Literatür ve katkı">
   <h2>AIS'ten çıkarılan trafik bilgisi rota planlamada giderek daha çok kullanılıyor</h2>
   <div class="body">
@@ -140,19 +167,33 @@
   <h2>Dört katkı: maliyet, sızıntısız değerlendirme, bulgu, açık hat</h2>
   <div class="body">
     <ol class="bullets numbered">
-      <li>Sıklık ve yön, ters çevrilmiş bir maliyet olarak modellenir: yoğun hücre ucuz, seyrek hücre pahalı.</li>
+      <li>Choi vd.'nin sıklık-yön maliyeti, adım maliyeti hiçbir zaman mesafenin altına inmeyecek biçimde yeniden kuruldu (çarpanlar ≥ 1); kuş uçuşu sezgisel böylece geçerli kalır.</li>
       <li>Eğitim ve test günleri ayrılmış, sızıntısız değerlendirme.</li>
       <li>Bulgu: sıklık tek başına yetmez, yön terimi şart.</li>
-      <li>Açık, tekrarlanabilir hat: DMA ham verisinden slayta tek komut zinciri.</li>
+      <li>Açık, tekrarlanabilir hat: DMA ham verisinden slayta tek komut zinciri.<br><a class="repo-link" href="https://github.com/eneshasil/ais-seminar">github.com/eneshasil/ais-seminar</a></li>
     </ol>
   </div>
   <aside class="notes">
-    (~1 dk) Dört katkı var. Birincisi, sıklık ve yönü yoğun hücreyi ucuzlatan bir maliyetle modelliyoruz.
+    (~1 dk) Dört katkı var. Birincisi, Choi ve arkadaşlarının sıklık-yön maliyetini, bir adımın maliyeti hiçbir zaman adım uzunluğunun altına inmeyecek biçimde yeniden kurduk; iki çarpan da en az 1, bu yüzden kuş uçuşu sezgisel hiçbir zaman fazla tahmin etmiyor ve A* geçerli kalıyor.
     İkincisi, eğitim ve test günlerini ayırıyoruz. Üçüncüsü, yalnız sıklığın yetmediğini gösteriyoruz. Dördüncüsü, tüm hat açık ve tekrarlanabilir.
     Akılda tut: dört katkı.
   </aside>
 </section>
 
+<!-- -->
+<section id="d-metod" data-section="Metodoloji" class="divider">
+  <div class="div-num">3</div>
+  <div class="div-main">
+    <h2>Metodoloji</h2>
+    <ul class="div-list">
+      <li>Veri hattı ve veri hunisi</li>
+      <li>Trafik gridi: hücre başına sıklık ve yön</li>
+      <li>Maliyet fonksiyonu ve A* araması</li>
+      <li>Fréchet mesafesi ve sızıntısız değerlendirme</li>
+    </ul>
+  </div>
+  <aside class="notes">(~10 sn) Üçüncü bölüm metodoloji: veriden gride, maliyetten A*'a ve nasıl değerlendirdiğimize geçiyoruz.</aside>
+</section>
 <!-- -->
 <section id="s-pipe" data-section="Metodoloji">
   <h2>Ham AIS verisinden değerlendirmeye tek bir otomatik hat</h2>
@@ -164,10 +205,10 @@
       <div class="stage data"><b>Yörünge çıkarma</b><span>tekrar, durağan, hız filtresi, DP sadeleştirme</span></div>
     </div>
     <div class="pipe-down">↓</div>
-    <div class="pipe-row">
-      <div class="stage grid"><b>Grid</b><span>sıklık, yön, su maskesi (<span data-num="cfg:CELL_SIZE_M" data-fmt="d0"></span> m hücre)</span></div><div class="arr">→</div>
-      <div class="stage route"><b>A* varyantları</b><span>A* · A* + frekans · A* + frekans + yön</span></div><div class="arr">→</div>
-      <div class="stage eval"><b>Değerlendirme</b><span>Fréchet, Wilcoxon, eğitim/test ayrımı</span></div>
+    <div class="pipe-row snake">
+      <div class="stage eval"><b>Değerlendirme</b><span>Fréchet, Wilcoxon, eğitim/test ayrımı</span></div><div class="arr">←</div>
+      <div class="stage route"><b>A* varyantları</b><span>A* · A* + frekans · A* + frekans + yön</span></div><div class="arr">←</div>
+      <div class="stage grid"><b>Grid</b><span>sıklık, yön, su maskesi (<span data-num="cfg:CELL_SIZE_M" data-fmt="d0"></span> m hücre)</span></div>
     </div>
   </div>
   <aside class="notes">
@@ -181,7 +222,32 @@
 <section id="s-funnel" data-section="Metodoloji">
   <h2><span data-num="raw:sum" data-fmt="mil"></span> milyon AIS satırından <span data-num="fun:short_tracks:tracks" data-fmt="int"></span> yolculuk çıkardık</h2>
   <div class="body">
-  <div class="fig-center"><img class="fig wide" src="{{FIG:funnel}}" alt="Veri hunisi"></div>
+  <div class="fig-center funnel-wrap">
+    <svg class="funnel" viewBox="0 0 1760 770" role="img" aria-label="Veri hunisi">
+      <g class="band"><polygon points="300,0 1300,0 1250,96 350,96" fill="#7fa6bb"/>
+        <text x="800" y="62" class="in"><tspan data-num="raw:sum" data-fmt="mil"></tspan> milyon satır</text>
+        <text x="1340" y="44" class="nm">Ham veri</text><text x="1340" y="80" class="ds"><tspan data-num="day:n_days" data-fmt="int"></tspan> gün, DMA</text></g>
+      <g class="band"><polygon points="350,110 1250,110 1200,206 400,206" fill="#6a97af"/>
+        <text x="800" y="172" class="in"><tspan data-num="fun:read:rows" data-fmt="mil2"></tspan> milyon</text>
+        <text x="1290" y="154" class="nm">Kırpma</text><text x="1290" y="190" class="ds">Büyük Belt kutusu, Class A, geçerli MMSI</text></g>
+      <g class="band"><polygon points="400,220 1200,220 1150,316 450,316" fill="#5587a2"/>
+        <text x="800" y="282" class="in"><tspan data-num="fun:dedup:rows" data-fmt="mil2"></tspan> milyon</text>
+        <text x="1240" y="264" class="nm">Tekrar edenler atıldı</text><text x="1240" y="300" class="ds">aynı gemi, aynı an</text></g>
+      <g class="band"><polygon points="450,330 1150,330 1100,426 500,426" fill="#407795"/>
+        <text x="800" y="392" class="in"><tspan data-num="fun:ship_type:rows" data-fmt="mil2"></tspan> milyon</text>
+        <text x="1190" y="374" class="nm">Gemi tipi</text><text x="1190" y="410" class="ds">Cargo, Tanker, Passenger</text></g>
+      <g class="band"><polygon points="500,440 1100,440 1050,536 550,536" fill="#2b6786"/>
+        <text x="800" y="502" class="in"><tspan data-num="fun:stationary:rows" data-fmt="mil2"></tspan> milyon</text>
+        <text x="1140" y="484" class="nm">Durağanlar atıldı</text><text x="1140" y="520" class="ds">demirli, bağlı ya da neredeyse duran</text></g>
+      <g class="band"><polygon points="550,550 1050,550 1000,646 600,646" fill="#165a79"/>
+        <text x="800" y="612" class="in"><tspan data-num="fun:speed:rows" data-fmt="mil2"></tspan> milyon</text>
+        <text x="1090" y="594" class="nm">Hız filtresi</text><text x="1090" y="630" class="ds">fiziksel olmayan sıçramalar atıldı</text></g>
+      <g class="band"><polygon points="600,660 1000,660 950,756 650,756" fill="#1b6b3a"/>
+        <text x="800" y="722" class="in"><tspan data-num="fun:short_tracks:tracks" data-fmt="int"></tspan> yolculuk</text>
+        <text x="1040" y="704" class="nm">Yolculuklar</text><text x="1040" y="740" class="ds"><tspan data-num="fun:short_tracks:ships" data-fmt="int"></tspan> gemi; kısa izler atıldı</text></g>
+      <text x="0" y="742" class="cap">satır sayısı · genişlikler ölçekli değil</text>
+    </svg>
+  </div>
   </div>
   <aside class="notes">
     (~0,75 dk)
@@ -222,6 +288,10 @@
   <h2>Maliyet: mesafe × yoğunluk cezası × yön cezası</h2>
   <div class="body">
   <div class="formula">{{K:cost}}</div>
+  <div class="credit-strip">
+    <div class="credit insp"><b>Esin: Choi vd. (2026), HFDA*</b><span>mesafe × sıklık × yön çarpımsal yapı; ters çevrilmiş sıklık</span></div>
+    <div class="credit own"><b>Katkı</b><span>çarpanlar ≥ 1, yani maliyet ≥ mesafe (kuş uçuşu sezgisel geçerli); yön, hücre başına dairesel ortalama ve tutarlılık {{K:s}} ile; α ceza gücünü ayarlar (duyarlılık taraması)</span></div>
+  </div>
   <div class="row cost-row">
     <ul class="sym">
       <li>{{K:d}} adım uzunluğu (m)</li>
@@ -239,6 +309,7 @@
   <aside class="notes">
     (~1,5 dk)
     Maliyet adım uzunluğu çarpı iki ceza. Seyrek hücre pahalı, yoğun hücre ucuz; ters yöne gitmek de ayrıca pahalı.
+    Yapı Choi ve arkadaşlarından geliyor; ben onu çarpanlar en az 1 olacak biçimde yeniden kurdum ve yönü hücre başına tanımladım.
     Tablodaki üç satır elle hesaplanmış örnek: yoğun ve aynı yön en ucuz, yoğun ama ters yön ortada, seyrek en pahalı.
     Akılda tut: aynı <span data-num="hand:0:step" data-fmt="d0"></span> metrelik adım <span data-num="hand:0:cost" data-fmt="d0"></span>, <span data-num="hand:1:cost" data-fmt="d0"></span> veya <span data-num="hand:2:cost" data-fmt="d0"></span> metreye mal oluyor.
   </aside>
@@ -269,6 +340,43 @@
   </aside>
 </section>
 <!-- -->
+<section id="s-frechet" data-section="Metodoloji">
+  <h2>Benzerlik Fréchet mesafesiyle ölçülür: iki eğrinin en kötü eşleşme uzaklığı</h2>
+  <div class="body">
+  <div class="formula">{{K:frechet}}</div>
+  <div class="row frechet-row">
+    <svg class="frechet-ill" viewBox="0 0 1060 440" role="img" aria-label="Fréchet mesafesi örneği">
+      <g class="match">
+        <line x1="220" y1="170" x2="220" y2="322"/><line x1="540" y1="205" x2="540" y2="332"/>
+        <line x1="700" y1="172" x2="700" y2="282"/><line x1="860" y1="132" x2="860" y2="222"/>
+        <line x1="140" y1="222" x2="140" y2="300"/><line x1="460" y1="168" x2="460" y2="350"/>
+        <line x1="620" y1="190" x2="620" y2="306"/><line x1="780" y1="150" x2="780" y2="252"/>
+      </g>
+      <polyline class="c-real" points="60,280 140,222 220,170 300,148 380,140 460,168 540,205 620,190 700,172 780,150 860,132 940,145 1000,170"/>
+      <polyline class="c-route" points="60,280 140,300 220,322 300,345 380,362 460,350 540,332 620,306 700,282 780,252 860,222 940,192 1000,170"/>
+      <line class="fr-max" x1="380" y1="140" x2="380" y2="362"/>
+      <circle cx="380" cy="140" r="9" class="fr-dot"/><circle cx="380" cy="362" r="9" class="fr-dot"/>
+      <text x="398" y="262" class="fr-lab">Fréchet mesafesi (km)</text>
+      <text x="60" y="130" class="lab-real">gerçek iz</text>
+      <text x="60" y="400" class="lab-route">rota</text>
+      <circle cx="60" cy="280" r="10" class="end-s"/><circle cx="1000" cy="170" r="10" class="end-e"/>
+    </svg>
+    <div class="side">
+      <p class="bodytext fr-text">Köpek tasması benzetmesi: köpek bir eğride, sahibi öbür eğride, ikisi de yalnız ileri yürür; Fréchet, gereken en kısa tasma uzunluğudur.</p>
+      <p class="caption">ince çizgiler: eşleşen noktalar · kalın kırmızı: en kötü eşleşme</p>
+    </div>
+  </div>
+  </div>
+  <aside class="notes">
+    (~0,75 dk)
+    Rotanın gerçek ize ne kadar benzediğini Fréchet mesafesiyle ölçüyoruz.
+    Köpek ve sahibi iki ayrı eğride, geri gitmeden kendi hızlarında yürüyor; aradaki tasmanın en az ne kadar uzun olması gerektiği Fréchet mesafesi.
+    Yani noktaların sırasını hesaba katıyor ve ortalamaya değil en kötü eşleşmeye bakıyor; çizimde kalın kırmızı çizgi o en kötü yer.
+    Sonuç slaytlarındaki bütün km değerleri bu ölçü.
+    Akılda tut: Fréchet, en büyük sapmayı km cinsinden verir; küçük olması iyi.
+  </aside>
+</section>
+<!-- -->
 <section id="s-split" data-section="Metodoloji">
   <h2>Değerlendirme sızıntısız: eğitim ve test günleri ayrı</h2>
   <div class="body">
@@ -293,6 +401,20 @@
     Test yolculuklarından gece yarısını kesenler dışarıda bırakıldı, kalanlardan <span data-num="cfg:N_HOLDOUT_GROUPS" data-fmt="int"></span> grupta rastgele <span data-num="cfg:HOLDOUT_N_PER_GROUP" data-fmt="int"></span> çift seçildi.
     Akılda tut: <span data-num="cnt:n_pairs" data-fmt="int"></span> test çifti.
   </aside>
+</section>
+<!-- -->
+<section id="d-bulgu" data-section="Bulgular" class="divider">
+  <div class="div-num">4</div>
+  <div class="div-main">
+    <h2>Bulgular</h2>
+    <ul class="div-list">
+      <li>Örnek yolculukta üç yöntemin rotası</li>
+      <li>Ana sonuç: medyan Fréchet sapması</li>
+      <li>Yalnız sıklık neden yetmiyor</li>
+      <li>Yön ağırlığına duyarlılık</li>
+    </ul>
+  </div>
+  <aside class="notes">(~10 sn) Dördüncü bölüm bulgular: önce bir örnek, sonra genel sonuç, yalnız sıklık ve duyarlılık.</aside>
 </section>
 <!-- -->
 <section id="anim-routes" data-section="Bulgular">
@@ -371,6 +493,19 @@
 </section>
 
 <!-- -->
+<section id="d-sonuc" data-section="Sonuç" class="divider">
+  <div class="div-num">5</div>
+  <div class="div-main">
+    <h2>Sonuç</h2>
+    <ul class="div-list">
+      <li>Üç çıkarım</li>
+      <li>Sınırlar</li>
+      <li>Kaynakça</li>
+    </ul>
+  </div>
+  <aside class="notes">(~10 sn) Son bölüm: çıkarımlar ve sınırlar.</aside>
+</section>
+<!-- -->
 <section id="s-concl" data-section="Sonuç">
   <h2>Yön terimi rotaları gerçek izlere yaklaştırır; bedel küçük</h2>
   <div class="body">
@@ -396,15 +531,12 @@
     <li>WEST grubunda yalnız <span data-num="cand:WEST" data-fmt="int"></span> aday var, <span data-num="cnt:WEST" data-fmt="int"></span> çift seçildi (S→N: <span data-num="cand:S->N" data-fmt="int"></span>, N→S: <span data-num="cand:N->S" data-fmt="int"></span> aday).</li>
     <li>Doğu bağlantılı ve aynı kenarlı çiftler değerlendirilmedi.</li>
     <li>p-değerleri iyimser: çiftler koridor ve gün paylaşıyor (sahte tekrar).</li>
-    <li>Su maskesi AIS'ten (sayı ≥ <span data-num="cfg:MIN_WATER_COUNT" data-fmt="d0"></span>); kıyı çizgisi ve batimetri yok.</li>
-    <li class="next">Tez: EMODnet batimetri, daha fazla gün, gemi tipine özel gridler.</li>
   </ul>
   </div>
   <aside class="notes">
     (~1 dk)
     Sonuçların sınırları: yalnızca <span data-num="day:test_days" data-fmt="int"></span> test günü ve tek bölge; bir grupta aday sayısı az.
-    P-değerleri çiftler birbirinden bağımsız olmadığı için iyimser. Su maskesi de AIS'ten çıkarıldı.
-    Tezde batimetri, daha fazla gün ve gemi tipine özel gridleri ekleyeceğim.
+    P-değerleri çiftler birbirinden bağımsız olmadığı için iyimser.
     Akılda tut: sadece <span data-num="day:test_days" data-fmt="int"></span> test günü.
   </aside>
 </section>
@@ -427,54 +559,10 @@
 <section id="s-thanks" class="title-slide thanks">
   <h1>İzlediğiniz için teşekkürler</h1>
   <p class="ask">Sorular?</p>
-  <aside class="notes">(~0,25 dk) Teşekkürler; sorular için ek slaytlara (sızıntı, su maskesi, Fréchet) bakılabilir.</aside>
+  <p class="meta">Kod ve veri hattı: <a class="repo-link" href="https://github.com/eneshasil/ais-seminar">github.com/eneshasil/ais-seminar</a></p>
+  <aside class="notes">(~0,25 dk) Teşekkürler; sorular.</aside>
 </section>
 
-<!-- -->
-<section id="s-appendix" data-section="Ek" data-visibility="uncounted" class="title-slide">
-  <h1>Ek</h1>
-  <p class="sub">Sızıntı, su maskesi, Fréchet tanımı</p>
-  <aside class="notes">Ek slaytlar: soru gelirse kullanılacak.</aside>
-</section>
-<!-- -->
-<section id="a-leak" data-section="Ek" data-visibility="uncounted">
-  <h2>Sızıntı yok: grid yalnızca eğitim günlerinin izlerinden kuruldu</h2>
-  <div class="body">
-  <div class="split-cards">
-    <div class="card train">
-      <h3>Eğitim günleri</h3>
-      <p><span data-num="meta:n_train" data-fmt="int"></span> iz → eğitim gridi</p>
-      <p><span data-num="water:train" data-fmt="int"></span> su hücresi</p>
-    </div>
-    <div class="card test">
-      <h3>Test günleri</h3>
-      <p>Test izleri gride <b>hiç girmez</b>; yalnızca gerçek referans olarak kullanılır.</p>
-      <p><span data-num="day:n_days" data-fmt="int"></span> günlük tam grid: <span data-num="water:full" data-fmt="int"></span> su hücresi (fark: <span data-num="water:diff" data-fmt="int"></span> hücre yalnızca test günlerinde görülür)</p>
-    </div>
-  </div>
-  </div>
-  <aside class="notes">Eğitim gridi test günlerini görmediği için yalnız test günlerinde geçilen <span data-num="water:diff" data-fmt="int"></span> hücre gride dahil değil.</aside>
-</section>
-<!-- -->
-<section id="a-water" data-section="Ek" data-visibility="uncounted">
-  <h2>Su maskesi: yeterince AIS noktası olan hücre su sayılır</h2>
-  <div class="body">
-  <ul class="bullets">
-    <li>Bir hücre, en az <span data-num="cfg:MIN_WATER_COUNT" data-fmt="d0"></span> AIS noktası içeriyorsa su hücresidir (tanım).</li>
-    <li>Kıyı çizgisi veya batimetri kullanılmaz; maske yalnızca gemilerin gittiği yerleri bilir.</li>
-  </ul>
-  </div>
-  <aside class="notes">Eşik <span data-num="cfg:MIN_WATER_COUNT" data-fmt="d0"></span>; bu bir tanım, sonuç değil.</aside>
-</section>
-<!-- -->
-<section id="a-frechet" data-section="Ek" data-visibility="uncounted">
-  <h2>Fréchet mesafesi: iki eğrinin en kötü eşleşme uzaklığı</h2>
-  <div class="body">
-  <div class="formula">{{K:frechet}}</div>
-  <p class="bodytext">"Köpek tasması mesafesi": köpek bir eğri, sahibi öteki eğri üzerinde yürür; tasmanın gereken en kısa uzunluğu. Burada rota ile gerçek iz arasındaki en büyük sapmayı km cinsinden ölçer.</p>
-  </div>
-  <aside class="notes">Fréchet mesafesi iki eğrinin sırasını da hesaba katar.</aside>
-</section>
 
 </div>
 </div>

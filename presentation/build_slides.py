@@ -40,7 +40,6 @@ DATA_KEYS = [
     "holdout_counts", "holdout_meta", "hand_calc", "holdout_grid", "holdout_example",
     "water_cells_train", "water_cells_full", "funnel", "ingest", "summary",
 ]
-FUNNEL_FIG = "fig01_funnel"
 # s-sens: ALL median must fall by at least this fraction from alpha_d=0 to the first alpha_d > 0
 CLAIM_SENS_MIN_DROP_FRAC = 0.5
 CLAIM_SENS_FLAT_TOL_KM = 0.1  # s-sens: ALL medians for alpha_d >= 1 stay within this (km) of their minimum
@@ -212,7 +211,7 @@ def build(repo: pathlib.Path, out: pathlib.Path) -> None:
         )
     data = apply_full_precision({k: raw[k] for k in DATA_KEYS}, paths)
     check_claims(data)
-    fig_files = {"funnel": FUNNEL_FIG, "holdout": cfg["HOLDOUT_FIG_NAME"]}
+    fig_files = {"holdout": cfg["HOLDOUT_FIG_NAME"]}  # s-funnel is an inline SVG
     figs = {
         k: "data:image/svg+xml;base64," + b64(repo / f"outputs/figures/{n}.svg") for k, n in fig_files.items()
     }
@@ -248,7 +247,8 @@ def build(repo: pathlib.Path, out: pathlib.Path) -> None:
     for key, value in parts.items():
         assert key in html, key
         html = html.replace(key, value)
-    assert not re.search(r"""(src|href)=["']https?://""", html)
+    # offline guard: no remote resource loads (plain <a href> links to the repo are allowed)
+    assert not re.search(r"""(src=|<link\b[^>]*href=)["']https?://""", html)
     out.write_text(html)
     print(out, f"{out.stat().st_size / 1e6:.2f} MB")
 

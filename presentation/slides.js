@@ -47,6 +47,7 @@ function fmt(v, f) {
     case "d3": return dec(v, 3);
     case "int": return intTr(v);
     case "mil": return dec(v / 1e6, 1);
+    case "mil2": return dec(v / 1e6, 2);
     case "pct": return String(Math.round(v * 100));
     case "p": return pTr(v);
     case "dd": return String(parseDay(v).d);
